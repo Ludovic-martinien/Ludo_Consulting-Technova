@@ -1,0 +1,6 @@
+{
+  "name": "Ludo_Consulting_Technolova",
+  "description": "Plateforme numérique de formation IA & Vibe Coding (Ludo Academy), services digitaux (Ludo Digital Solutions) et boutique de produits numériques (Ludo Digital Market) — Gabon & Afrique francophone.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

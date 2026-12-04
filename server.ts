@@ -1,0 +1,2483 @@
+import 'dotenv/config';
+import express, { type Request, type Response, type NextFunction } from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { db } from './src/db/index.ts';
+import {
+  contactMessages,
+  courses,
+  courseSessions,
+  enrollments,
+  lessons,
+  notifications,
+  orderItems,
+  orders,
+  payments,
+  products,
+  profiles,
+  resources,
+  serviceRequests,
+  services,
+  siteSettings,
+  testimonials,
+} from './src/db/schema.ts';
+import { createUserNotification, getMainSiteSettings } from './src/db/repository.ts';
+import { optionalAuth, requireAuth, requireRole, type AuthRequest } from './src/middleware/auth.ts';
+import { createRateLimiter } from './src/middleware/rateLimit.ts';
+import {
+  generateReference,
+  PRIVATE_STORAGE_DIR,
+  resolvePrivateFilePath,
+  signDownloadToken,
+  slugify,
+  verifyDownloadToken,
+  verifyWebhookSignature,
+} from './src/lib/security.ts';
+import {
+  contactMessageSchema,
+  courseInputSchema,
+  createEnrollmentSchema,
+  createOrderSchema,
+  downloadTokenRequestSchema,
+  lessonInputSchema,
+  productInputSchema,
+  profileUpdateSchema,
+  resourceInputSchema,
+  reviewPaymentSchema,
+  roleEnum,
+  serviceInputSchema,
+  serviceRequestSchema,
+  sessionInputSchema,
+  siteSettingsInputSchema,
+  submitPaymentProofSchema,
+  testimonialInputSchema,
+} from './src/lib/validators.ts';
+import {
+  calculateServerFee,
+  notifyAllAdmins,
+  resolveDefaultBeneficiary,
+  runFraudDetectionScan,
+  writeAuditLog,
+} from './src/lib/fintech.ts';
+import { registerAdminFintechRoutes } from './src/server/adminFintechRoutes.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT || 3000);
+const IS_PROD = process.env.NODE_ENV === 'production';
+
+function parsePositiveInt(raw: string): number | null {
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) return null;
+  return n;
+}
+
+function getParam(req: Request, name: string): string {
+  const val = req.params[name];
+  return Array.isArray(val) ? val[0] || '' : val || '';
+}
+
+function formatZodError(err: { issues?: Array<{ path: PropertyKey[]; message: string }> }): string {
+  const first = err.issues?.[0];
+  if (!first) return 'Données invalides.';
+  return first.message || 'Données invalides.';
+}
+
+async function checkProductEntitlement(userId: number, userRole: string, productId: number): Promise<boolean> {
+  if (userRole === 'admin') return true;
+  const rows = await db
+    .select({ id: orderItems.id })
+    .from(orderItems)
+    .innerJoin(orders, eq(orderItems.orderId, orders.id))
+    .where(
+      and(
+        eq(orders.userId, userId),
+        eq(orders.orderStatus, 'paid'),
+        eq(orderItems.productId, productId)
+      )
+    )
+    .limit(1);
+  return rows.length > 0;
+}
+
+async function checkResourceEntitlement(
+  userId: number,
+  userRole: string,
+  resourceRow: { courseId: number; visibility: string }
+): Promise<boolean> {
+  if (userRole === 'admin' || userRole === 'instructor') return true;
+  if (resourceRow.visibility === 'public') return true;
+  if (resourceRow.visibility === 'admin') return false;
+
+  const rows = await db
+    .select({ id: enrollments.id })
+    .from(enrollments)
+    .where(
+      and(
+        eq(enrollments.userId, userId),
+        eq(enrollments.courseId, resourceRow.courseId),
+        inArray(enrollments.enrollmentStatus, ['active', 'completed']),
+        eq(enrollments.paymentStatus, 'paid')
+      )
+    )
+    .limit(1);
+  return rows.length > 0;
+}
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+
+  // Security headers (never set X-Frame-Options to keep iframe preview functional)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
+
+  // Strictly block direct HTTP access to private files, SQL migrations, and hidden dotfiles (dev & prod)
+  app.use((req, res, next) => {
+    const p = req.path.toLowerCase();
+    if (
+      p === '/private_storage' ||
+      p.startsWith('/private_storage/') ||
+      p === '/supabase' ||
+      p.startsWith('/supabase/') ||
+      p === '/drizzle' ||
+      p.startsWith('/drizzle/') ||
+      p.includes('/.env')
+    ) {
+      return res.status(403).json({ error: 'Accès direct interdit aux ressources privées.' });
+    }
+    return next();
+  });
+
+  // Preserve rawBody for webhook signature verification
+  app.use(
+    express.json({
+      limit: '1mb',
+      verify: (req, _res, buf) => {
+        (req as Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+      },
+    })
+  );
+
+  // Rate limiters on sensitive endpoints
+  const publicFormLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 20, keyPrefix: 'form' });
+  const transactionLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 30, keyPrefix: 'tx' });
+  const downloadLimiter = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 40, keyPrefix: 'dl' });
+  const webhookLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 60, keyPrefix: 'wh' });
+
+  // =========================================================================
+  // SEO: robots.txt & dynamic sitemap.xml
+  // =========================================================================
+  app.get('/robots.txt', (req, res) => {
+    const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+    res.type('text/plain').send(
+      [
+        'User-agent: *',
+        'Allow: /',
+        'Disallow: /admin',
+        'Disallow: /espace',
+        'Disallow: /api/',
+        `Sitemap: ${baseUrl}/sitemap.xml`,
+      ].join('\n')
+    );
+  });
+
+  app.get('/sitemap.xml', async (req, res) => {
+    const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+    const staticPaths = [
+      '/',
+      '/a-propos',
+      '/academy',
+      '/solutions',
+      '/market',
+      '/contact',
+      '/faq',
+      '/confidentialite',
+      '/cgu',
+      '/mentions-legales',
+    ];
+    let dynamicPaths: string[] = [];
+    try {
+      const [courseRows, productRows] = await Promise.all([
+        db
+          .select({ slug: courses.slug })
+          .from(courses)
+          .where(inArray(courses.status, ['published', 'coming_soon'])),
+        db
+          .select({ slug: products.slug })
+          .from(products)
+          .where(eq(products.status, 'published')),
+      ]);
+      dynamicPaths = [
+        ...courseRows.map((c) => `/academy/${encodeURIComponent(c.slug)}`),
+        ...productRows.map((p) => `/market/${encodeURIComponent(p.slug)}`),
+      ];
+    } catch (error) {
+      console.error('Sitemap dynamic query fallback:', error);
+    }
+
+    const urls = [...staticPaths, ...dynamicPaths]
+      .map(
+        (p) =>
+          `  <url><loc>${baseUrl}${p}</loc><changefreq>${p === '/' ? 'weekly' : 'monthly'}</changefreq></url>`
+      )
+      .join('\n');
+
+    res
+      .type('application/xml')
+      .send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>`);
+  });
+
+  // =========================================================================
+  // PUBLIC API ROUTES
+  // =========================================================================
+  app.get('/api/public/settings', async (_req, res) => {
+    try {
+      const settings = await getMainSiteSettings();
+      return res.json(settings);
+    } catch (error) {
+      console.error('GET /api/public/settings error:', error);
+      return res.status(500).json({ error: 'Impossible de charger les paramètres du site.' });
+    }
+  });
+
+  app.get('/api/public/home', async (_req, res) => {
+    try {
+      const [settings, courseRows, sessionRows, serviceRows, productRows, testimonialRows] =
+        await Promise.all([
+          getMainSiteSettings(),
+          db
+            .select()
+            .from(courses)
+            .where(inArray(courses.status, ['published', 'coming_soon']))
+            .orderBy(desc(courses.featured), asc(courses.id)),
+          db.select().from(courseSessions).orderBy(asc(courseSessions.id)),
+          db
+            .select()
+            .from(services)
+            .where(eq(services.isActive, true))
+            .orderBy(asc(services.position)),
+          db
+            .select({
+              id: products.id,
+              title: products.title,
+              titleEn: products.titleEn,
+              slug: products.slug,
+              description: products.description,
+              descriptionEn: products.descriptionEn,
+              category: products.category,
+              price: products.price,
+              currency: products.currency,
+              imageUrl: products.imageUrl,
+              previewSummary: products.previewSummary,
+              fileFormat: products.fileFormat,
+              featured: products.featured,
+              isDemo: products.isDemo,
+              status: products.status,
+            })
+            .from(products)
+            .where(eq(products.status, 'published'))
+            .orderBy(desc(products.featured), asc(products.id)),
+          db
+            .select()
+            .from(testimonials)
+            .where(eq(testimonials.isVisible, true))
+            .orderBy(asc(testimonials.position)),
+        ]);
+
+      const activeEnrollments = await db
+        .select({
+          sessionId: enrollments.sessionId,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(enrollments)
+        .where(ne(enrollments.enrollmentStatus, 'cancelled'))
+        .groupBy(enrollments.sessionId);
+
+      const sessionCountMap = new Map<number, number>();
+      for (const row of activeEnrollments) {
+        if (row.sessionId !== null) sessionCountMap.set(row.sessionId, row.count);
+      }
+
+      const featuredCourse = courseRows[0] || null;
+      const featuredSessions = featuredCourse
+        ? sessionRows
+            .filter((s) => s.courseId === featuredCourse.id)
+            .map((s) => ({
+              ...s,
+              enrolledCount: sessionCountMap.get(s.id) || 0,
+              seatsRemaining: Math.max(0, s.capacity - (sessionCountMap.get(s.id) || 0)),
+            }))
+        : [];
+
+      return res.json({
+        settings,
+        featuredCourse: featuredCourse ? { ...featuredCourse, sessions: featuredSessions } : null,
+        coursesCount: courseRows.length,
+        upcomingCourses: courseRows.slice(1, 5),
+        services: serviceRows.slice(0, 6),
+        totalServicesCount: serviceRows.length,
+        featuredProducts: productRows.slice(0, 4),
+        totalProductsCount: productRows.length,
+        testimonials: testimonialRows,
+      });
+    } catch (error) {
+      console.error('GET /api/public/home error:', error);
+      return res.status(500).json({ error: 'Impossible de charger la page d’accueil.' });
+    }
+  });
+
+  app.get('/api/public/courses', async (_req, res) => {
+    try {
+      const [courseRows, sessionRows, counts] = await Promise.all([
+        db
+          .select()
+          .from(courses)
+          .where(inArray(courses.status, ['published', 'coming_soon']))
+          .orderBy(desc(courses.featured), asc(courses.id)),
+        db.select().from(courseSessions).orderBy(asc(courseSessions.id)),
+        db
+          .select({
+            sessionId: enrollments.sessionId,
+            count: sql<number>`count(*)::int`,
+          })
+          .from(enrollments)
+          .where(ne(enrollments.enrollmentStatus, 'cancelled'))
+          .groupBy(enrollments.sessionId),
+      ]);
+
+      const countMap = new Map<number, number>();
+      for (const r of counts) {
+        if (r.sessionId !== null) countMap.set(r.sessionId, r.count);
+      }
+
+      const payload = courseRows.map((c) => ({
+        ...c,
+        sessions: sessionRows
+          .filter((s) => s.courseId === c.id)
+          .map((s) => ({
+            ...s,
+            enrolledCount: countMap.get(s.id) || 0,
+            seatsRemaining: Math.max(0, s.capacity - (countMap.get(s.id) || 0)),
+          })),
+      }));
+
+      return res.json(payload);
+    } catch (error) {
+      console.error('GET /api/public/courses error:', error);
+      return res.status(500).json({ error: 'Impossible de charger le catalogue des formations.' });
+    }
+  });
+
+  app.get('/api/public/courses/:slug', optionalAuth, async (req: AuthRequest, res) => {
+    try {
+      const slug = getParam(req, 'slug').trim();
+      const found = await db.select().from(courses).where(eq(courses.slug, slug)).limit(1);
+      const course = found[0];
+      if (!course || (course.status === 'draft' && req.profile?.role !== 'admin')) {
+        return res.status(404).json({ error: 'Formation introuvable.' });
+      }
+
+      const [sessionRows, lessonRows, resourceRows, counts] = await Promise.all([
+        db
+          .select()
+          .from(courseSessions)
+          .where(eq(courseSessions.courseId, course.id))
+          .orderBy(asc(courseSessions.id)),
+        db
+          .select()
+          .from(lessons)
+          .where(eq(lessons.courseId, course.id))
+          .orderBy(asc(lessons.position)),
+        db
+          .select({
+            id: resources.id,
+            courseId: resources.courseId,
+            title: resources.title,
+            description: resources.description,
+            fileType: resources.fileType,
+            visibility: resources.visibility,
+          })
+          .from(resources)
+          .where(eq(resources.courseId, course.id))
+          .orderBy(asc(resources.id)),
+        db
+          .select({
+            sessionId: enrollments.sessionId,
+            count: sql<number>`count(*)::int`,
+          })
+          .from(enrollments)
+          .where(
+            and(
+              eq(enrollments.courseId, course.id),
+              ne(enrollments.enrollmentStatus, 'cancelled')
+            )
+          )
+          .groupBy(enrollments.sessionId),
+      ]);
+
+      let hasAccess = req.profile?.role === 'admin' || req.profile?.role === 'instructor';
+      let myEnrollment = null;
+      if (req.profile) {
+        const enr = await db
+          .select()
+          .from(enrollments)
+          .where(
+            and(
+              eq(enrollments.userId, req.profile.id),
+              eq(enrollments.courseId, course.id),
+              ne(enrollments.enrollmentStatus, 'cancelled')
+            )
+          )
+          .orderBy(desc(enrollments.createdAt))
+          .limit(1);
+        myEnrollment = enr[0] || null;
+        if (
+          myEnrollment &&
+          myEnrollment.paymentStatus === 'paid' &&
+          (myEnrollment.enrollmentStatus === 'active' || myEnrollment.enrollmentStatus === 'completed')
+        ) {
+          hasAccess = true;
+        }
+      }
+
+      const countMap = new Map<number, number>();
+      for (const r of counts) {
+        if (r.sessionId !== null) countMap.set(r.sessionId, r.count);
+      }
+
+      return res.json({
+        ...course,
+        hasAccess,
+        myEnrollment,
+        sessions: sessionRows.map((s) => ({
+          ...s,
+          enrolledCount: countMap.get(s.id) || 0,
+          seatsRemaining: Math.max(0, s.capacity - (countMap.get(s.id) || 0)),
+        })),
+        lessons: lessonRows.map((l) => ({
+          id: l.id,
+          title: l.title,
+          durationMinutes: l.durationMinutes,
+          position: l.position,
+          isPreview: l.isPreview,
+          content: hasAccess || l.isPreview ? l.content : null,
+          videoUrl: hasAccess || l.isPreview ? l.videoUrl : null,
+          locked: !hasAccess && !l.isPreview,
+        })),
+        resources: resourceRows.filter((r) => r.visibility !== 'admin' || hasAccess),
+      });
+    } catch (error) {
+      console.error('GET /api/public/courses/:slug error:', error);
+      return res.status(500).json({ error: 'Impossible de charger cette formation.' });
+    }
+  });
+
+  app.get('/api/public/services', async (_req, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(services)
+        .where(eq(services.isActive, true))
+        .orderBy(asc(services.position));
+      return res.json(rows);
+    } catch (error) {
+      console.error('GET /api/public/services error:', error);
+      return res.status(500).json({ error: 'Impossible de charger les services.' });
+    }
+  });
+
+  app.get('/api/public/products', async (_req, res) => {
+    try {
+      const rows = await db
+        .select({
+          id: products.id,
+          title: products.title,
+          titleEn: products.titleEn,
+          slug: products.slug,
+          description: products.description,
+          descriptionEn: products.descriptionEn,
+          category: products.category,
+          price: products.price,
+          currency: products.currency,
+          imageUrl: products.imageUrl,
+          previewSummary: products.previewSummary,
+          fileFormat: products.fileFormat,
+          featured: products.featured,
+          isDemo: products.isDemo,
+          status: products.status,
+          createdAt: products.createdAt,
+        })
+        .from(products)
+        .where(eq(products.status, 'published'))
+        .orderBy(desc(products.featured), asc(products.id));
+      return res.json(rows);
+    } catch (error) {
+      console.error('GET /api/public/products error:', error);
+      return res.status(500).json({ error: 'Impossible de charger la boutique numérique.' });
+    }
+  });
+
+  app.get('/api/public/products/:slug', optionalAuth, async (req: AuthRequest, res) => {
+    try {
+      const slug = getParam(req, 'slug').trim();
+      const rows = await db
+        .select({
+          id: products.id,
+          title: products.title,
+          titleEn: products.titleEn,
+          slug: products.slug,
+          description: products.description,
+          descriptionEn: products.descriptionEn,
+          category: products.category,
+          price: products.price,
+          currency: products.currency,
+          imageUrl: products.imageUrl,
+          previewSummary: products.previewSummary,
+          fileFormat: products.fileFormat,
+          featured: products.featured,
+          isDemo: products.isDemo,
+          status: products.status,
+          createdAt: products.createdAt,
+        })
+        .from(products)
+        .where(eq(products.slug, slug))
+        .limit(1);
+
+      const product = rows[0];
+      if (!product || (product.status !== 'published' && req.profile?.role !== 'admin')) {
+        return res.status(404).json({ error: 'Produit introuvable.' });
+      }
+
+      const canDownload = req.profile
+        ? await checkProductEntitlement(req.profile.id, req.profile.role, product.id)
+        : false;
+
+      return res.json({ ...product, canDownload });
+    } catch (error) {
+      console.error('GET /api/public/products/:slug error:', error);
+      return res.status(500).json({ error: 'Impossible de charger ce produit.' });
+    }
+  });
+
+  app.post('/api/contact', publicFormLimiter, async (req, res) => {
+    const parsed = contactMessageSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: formatZodError(parsed.error) });
+    }
+    try {
+      const [inserted] = await db
+        .insert(contactMessages)
+        .values({
+          fullName: parsed.data.fullName,
+          email: parsed.data.email,
+          phone: parsed.data.phone || '',
+          subject: parsed.data.subject,
+          message: parsed.data.message,
+          status: 'unread',
+        })
+        .returning({ id: contactMessages.id, createdAt: contactMessages.createdAt });
+      return res.status(201).json({
+        id: inserted.id,
+        message: 'Votre message a bien été enregistré. Notre équipe vous répondra prochainement.',
+      });
+    } catch (error) {
+      console.error('POST /api/contact error:', error);
+      return res.status(500).json({ error: 'Impossible d’enregistrer votre message.' });
+    }
+  });
+
+  app.post('/api/service-requests', publicFormLimiter, optionalAuth, async (req: AuthRequest, res) => {
+    const parsed = serviceRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: formatZodError(parsed.error) });
+    }
+    try {
+      const referenceCode = generateReference('DEV');
+      const [inserted] = await db
+        .insert(serviceRequests)
+        .values({
+          referenceCode,
+          userId: req.profile?.id ?? null,
+          fullName: parsed.data.fullName,
+          email: parsed.data.email,
+          phone: parsed.data.phone,
+          company: parsed.data.company || '',
+          serviceType: parsed.data.serviceType,
+          description: parsed.data.description,
+          estimatedBudget: parsed.data.estimatedBudget || '',
+          requestedDeadline: parsed.data.requestedDeadline,
+          requestStatus: 'new',
+        })
+        .returning();
+
+      if (req.profile) {
+        await createUserNotification({
+          userId: req.profile.id,
+          title: `Demande de devis enregistrée (${referenceCode})`,
+          message: `Votre demande pour « ${parsed.data.serviceType} » a été transmise à notre équipe.`,
+          kind: 'system',
+        });
+      }
+
+      return res.status(201).json({
+        id: inserted.id,
+        referenceCode: inserted.referenceCode,
+        message: 'Votre demande de devis a bien été enregistrée.',
+      });
+    } catch (error) {
+      console.error('POST /api/service-requests error:', error);
+      return res.status(500).json({ error: 'Impossible d’enregistrer la demande de devis.' });
+    }
+  });
+
+  // =========================================================================
+  // AUTHENTICATED CLIENT & LEARNER ROUTES (STRICT OWNERSHIP ISOLATION)
+  // =========================================================================
+  app.get('/api/me', requireAuth, async (req: AuthRequest, res) => {
+    return res.json(req.profile);
+  });
+
+  app.patch('/api/me', requireAuth, async (req: AuthRequest, res) => {
+    const parsed = profileUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: formatZodError(parsed.error) });
+    }
+    try {
+      const [updated] = await db
+        .update(profiles)
+        .set({
+          fullName: parsed.data.fullName,
+          phone: parsed.data.phone || '',
+          updatedAt: new Date(),
+        })
+        .where(eq(profiles.id, req.profile!.id))
+        .returning();
+      return res.json(updated);
+    } catch (error) {
+      console.error('PATCH /api/me error:', error);
+      return res.status(500).json({ error: 'Impossible de mettre à jour votre profil.' });
+    }
+  });
+
+  app.get('/api/me/dashboard', requireAuth, async (req: AuthRequest, res) => {
+    const userId = req.profile!.id;
+    try {
+      const [userOrders, userEnrollments, userPayments, userRequests, userNotifs, settings] =
+        await Promise.all([
+          db.select().from(orders).where(eq(orders.userId, userId)).orderBy(desc(orders.createdAt)),
+          db
+            .select()
+            .from(enrollments)
+            .where(eq(enrollments.userId, userId))
+            .orderBy(desc(enrollments.createdAt)),
+          db.select().from(payments).where(eq(payments.userId, userId)).orderBy(desc(payments.createdAt)),
+          db
+            .select()
+            .from(serviceRequests)
+            .where(eq(serviceRequests.userId, userId))
+            .orderBy(desc(serviceRequests.createdAt)),
+          db
+            .select()
+            .from(notifications)
+            .where(eq(notifications.userId, userId))
+            .orderBy(desc(notifications.createdAt))
+            .limit(30),
+          getMainSiteSettings(),
+        ]);
+
+      const orderIds = userOrders.map((o) => o.id);
+      const itemsWithProducts =
+        orderIds.length > 0
+          ? await db
+              .select({
+                id: orderItems.id,
+                orderId: orderItems.orderId,
+                productId: orderItems.productId,
+                quantity: orderItems.quantity,
+                unitPrice: orderItems.unitPrice,
+                subtotal: orderItems.subtotal,
+                productTitle: products.title,
+                productSlug: products.slug,
+                productCategory: products.category,
+                fileFormat: products.fileFormat,
+              })
+              .from(orderItems)
+              .innerJoin(products, eq(orderItems.productId, products.id))
+              .where(inArray(orderItems.orderId, orderIds))
+          : [];
+
+      const courseIds = [...new Set(userEnrollments.map((e) => e.courseId))];
+      const [courseRows, sessionRows, lessonRows, resourceRows] =
+        courseIds.length > 0
+          ? await Promise.all([
+              db.select().from(courses).where(inArray(courses.id, courseIds)),
+              db.select().from(courseSessions).where(inArray(courseSessions.courseId, courseIds)),
+              db
+                .select()
+                .from(lessons)
+                .where(inArray(lessons.courseId, courseIds))
+                .orderBy(asc(lessons.position)),
+              db
+                .select({
+                  id: resources.id,
+                  courseId: resources.courseId,
+                  title: resources.title,
+                  description: resources.description,
+                  fileType: resources.fileType,
+                  visibility: resources.visibility,
+                })
+                .from(resources)
+                .where(inArray(resources.courseId, courseIds)),
+            ])
+          : [[], [], [], []];
+
+      const enrichedOrders = userOrders.map((o) => ({
+        ...o,
+        items: itemsWithProducts.filter((it) => it.orderId === o.id),
+        payment: userPayments.find((p) => p.orderId === o.id) || null,
+      }));
+
+      const enrichedEnrollments = userEnrollments.map((e) => {
+        const course = courseRows.find((c) => c.id === e.courseId) || null;
+        const session = sessionRows.find((s) => s.id === e.sessionId) || null;
+        const isUnlocked =
+          e.paymentStatus === 'paid' &&
+          (e.enrollmentStatus === 'active' || e.enrollmentStatus === 'completed');
+        const cLessons = lessonRows
+          .filter((l) => l.courseId === e.courseId)
+          .map((l) => ({
+            id: l.id,
+            title: l.title,
+            durationMinutes: l.durationMinutes,
+            position: l.position,
+            isPreview: l.isPreview,
+            content: isUnlocked || l.isPreview ? l.content : null,
+            videoUrl: isUnlocked || l.isPreview ? l.videoUrl : null,
+            locked: !isUnlocked && !l.isPreview,
+          }));
+        const cResources = resourceRows
+          .filter((r) => r.courseId === e.courseId && r.visibility !== 'admin')
+          .map((r) => ({
+            ...r,
+            unlocked: isUnlocked || r.visibility === 'public',
+          }));
+
+        return {
+          ...e,
+          isUnlocked,
+          course,
+          session,
+          lessons: cLessons,
+          resources: cResources,
+          payment: userPayments.find((p) => p.enrollmentId === e.id) || null,
+        };
+      });
+
+      return res.json({
+        profile: req.profile,
+        orders: enrichedOrders,
+        enrollments: enrichedEnrollments,
+        payments: userPayments,
+        serviceRequests: userRequests,
+        notifications: userNotifs,
+        paymentInstructions: {
+          airtelMoney: settings.airtelMoneyInstructions,
+          moovMoney: settings.moovMoneyInstructions,
+          bankTransfer: settings.bankTransferInstructions,
+          noticeFr: settings.manualPaymentNoticeFr,
+          noticeEn: settings.manualPaymentNoticeEn,
+        },
+      });
+    } catch (error) {
+      console.error('GET /api/me/dashboard error:', error);
+      return res.status(500).json({ error: 'Impossible de charger votre espace personnel.' });
+    }
+  });
+
+  app.post('/api/enrollments', requireAuth, transactionLimiter, async (req: AuthRequest, res) => {
+    const parsed = createEnrollmentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: formatZodError(parsed.error) });
+    }
+    const userId = req.profile!.id;
+
+    try {
+      const [course] = await db
+        .select()
+        .from(courses)
+        .where(eq(courses.id, parsed.data.courseId))
+        .limit(1);
+
+      if (!course || !['published', 'coming_soon'].includes(course.status)) {
+        return res.status(404).json({ error: 'Formation indisponible à l’inscription.' });
+      }
+
+      // Check existing non-cancelled enrollment for the same course
+      const existing = await db
+        .select()
+        .from(enrollments)
+        .where(
+          and(
+            eq(enrollments.userId, userId),
+            eq(enrollments.courseId, course.id),
+            ne(enrollments.enrollmentStatus, 'cancelled')
+          )
+        )
+        .limit(1);
+
+      if (existing[0]) {
+        return res.status(409).json({
+          error: 'Vous avez déjà une inscription active ou en attente pour cette formation.',
+          enrollment: existing[0],
+        });
+      }
+
+      let validSessionId: number | null = null;
+      if (parsed.data.sessionId) {
+        const [session] = await db
+          .select()
+          .from(courseSessions)
+          .where(
+            and(
+              eq(courseSessions.id, parsed.data.sessionId),
+              eq(courseSessions.courseId, course.id)
+            )
+          )
+          .limit(1);
+        if (!session) {
+          return res.status(404).json({ error: 'Session de formation introuvable.' });
+        }
+        if (session.status === 'cancelled' || session.status === 'completed' || session.status === 'full') {
+          return res.status(400).json({ error: 'Cette session n’accepte plus d’inscriptions.' });
+        }
+        const [cnt] = await db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(enrollments)
+          .where(
+            and(
+              eq(enrollments.sessionId, session.id),
+              ne(enrollments.enrollmentStatus, 'cancelled')
+            )
+          );
+        if ((cnt?.count || 0) >= session.capacity) {
+          return res.status(400).json({ error: 'Cette session est complète.' });
+        }
+        validSessionId = session.id;
+      }
+
+      const baseAmount = course.price ?? 0;
+      const feeCalc = await calculateServerFee({
+        baseAmount,
+        courseId: course.id,
+        paymentMethod: parsed.data.paymentMethod,
+      });
+      const amountDue = feeCalc.totalAmount;
+      const defaultBen = await resolveDefaultBeneficiary(parsed.data.paymentMethod);
+      const enrollmentNumber = generateReference('ENR');
+      const transactionReference = generateReference('PAY');
+
+      // ALWAYS created as pending until manual verification by administrator
+      const result = await db.transaction(async (tx) => {
+        const [createdEnrollment] = await tx
+          .insert(enrollments)
+          .values({
+            enrollmentNumber,
+            userId,
+            courseId: course.id,
+            sessionId: validSessionId,
+            paymentStatus: 'pending',
+            enrollmentStatus: 'pending',
+            progress: 0,
+            completedLessonIds: [],
+            baseAmount: feeCalc.baseAmount,
+            serviceFeeAmount: feeCalc.serviceFeeAmount,
+            feeRateBps: feeCalc.feeRateBps,
+            amountDue,
+          })
+          .returning();
+
+        const [createdPayment] = await tx
+          .insert(payments)
+          .values({
+            userId,
+            enrollmentId: createdEnrollment.id,
+            beneficiaryId: defaultBen?.id ?? null,
+            beneficiaryLabel: defaultBen
+              ? `${defaultBen.operatorName} · ${defaultBen.receptionNumber || defaultBen.beneficiaryName}`
+              : '',
+            provider: 'manual',
+            transactionReference,
+            baseAmount: feeCalc.baseAmount,
+            serviceFeeAmount: feeCalc.serviceFeeAmount,
+            feeRateBps: feeCalc.feeRateBps,
+            amount: amountDue,
+            currency: 'XAF',
+            paymentMethod: parsed.data.paymentMethod,
+            paymentStatus: 'pending',
+          })
+          .returning();
+
+        return { enrollment: createdEnrollment, payment: createdPayment };
+      });
+
+      await createUserNotification({
+        userId,
+        title: `Inscription enregistrée (${enrollmentNumber})`,
+        message: `Votre demande d’inscription à « ${course.title} » est en attente de validation du paiement manuel (réf. ${transactionReference}).`,
+        kind: 'enrollment',
+      });
+
+      await notifyAllAdmins({
+        title: `Nouvelle inscription (${enrollmentNumber})`,
+        message: `${req.profile!.fullName || req.profile!.email} s’est inscrit(e) à « ${course.title} » — ${amountDue.toLocaleString('fr-FR')} FCFA (frais ${feeCalc.serviceFeeAmount.toLocaleString('fr-FR')} FCFA).`,
+        kind: 'enrollment',
+      });
+
+      await writeAuditLog({
+        req,
+        action: 'enrollment.created',
+        entityType: 'enrollment',
+        entityId: result.enrollment.id,
+        summary: `Inscription ${enrollmentNumber} à « ${course.title} » (${amountDue} FCFA dont ${feeCalc.serviceFeeAmount} FCFA de frais)`,
+        metadata: { transactionReference, feeRateBps: feeCalc.feeRateBps },
+      });
+
+      return res.status(201).json({
+        enrollment: result.enrollment,
+        payment: result.payment,
+        feeBreakdown: feeCalc,
+        manualMode: true,
+        message:
+          'Inscription enregistrée en attente de paiement. Aucune validation automatique n’est effectuée : transmettez votre référence de paiement depuis votre espace apprenant.',
+      });
+    } catch (error) {
+      console.error('POST /api/enrollments error:', error);
+      return res.status(500).json({ error: 'Impossible de créer l’inscription.' });
+    }
+  });
+
+  app.patch('/api/enrollments/:id/progress', requireAuth, async (req: AuthRequest, res) => {
+    const id = parsePositiveInt(getParam(req, 'id'));
+    const lessonId = Number(req.body?.lessonId);
+    const completed = Boolean(req.body?.completed);
+    if (!id || !Number.isInteger(lessonId) || lessonId <= 0) {
+      return res.status(400).json({ error: 'Paramètres invalides.' });
+    }
+
+    try {
+      const [enr] = await db
+        .select()
+        .from(enrollments)
+        .where(and(eq(enrollments.id, id), eq(enrollments.userId, req.profile!.id)))
+        .limit(1);
+
+      if (!enr) {
+        return res.status(404).json({ error: 'Inscription introuvable.' });
+      }
+      if (enr.paymentStatus !== 'paid' || !['active', 'completed'].includes(enr.enrollmentStatus)) {
+        return res.status(403).json({
+          error: 'Votre inscription doit être confirmée par l’administration pour suivre la progression.',
+        });
+      }
+
+      const courseLessons = await db
+        .select({ id: lessons.id })
+        .from(lessons)
+        .where(eq(lessons.courseId, enr.courseId));
+
+      const validIds = new Set(courseLessons.map((l) => l.id));
+      if (!validIds.has(lessonId)) {
+        return res.status(404).json({ error: 'Leçon introuvable dans cette formation.' });
+      }
+
+      const set = new Set<number>(Array.isArray(enr.completedLessonIds) ? enr.completedLessonIds : []);
+      if (completed) set.add(lessonId);
+      else set.delete(lessonId);
+
+      const nextList = [...set].filter((lid) => validIds.has(lid));
+      const progress =
+        courseLessons.length > 0 ? Math.round((nextList.length / courseLessons.length) * 100) : 0;
+      const enrollmentStatus = progress === 100 && courseLessons.length > 0 ? 'completed' : 'active';
+
+      const [updated] = await db
+        .update(enrollments)
+        .set({
+          completedLessonIds: nextList,
+          progress,
+          enrollmentStatus,
+          updatedAt: new Date(),
+        })
+        .where(eq(enrollments.id, enr.id))
+        .returning();
+
+      return res.json(updated);
+    } catch (error) {
+      console.error('PATCH /api/enrollments/:id/progress error:', error);
+      return res.status(500).json({ error: 'Impossible de mettre à jour votre progression.' });
+    }
+  });
+
+  app.post('/api/orders', requireAuth, transactionLimiter, async (req: AuthRequest, res) => {
+    const parsed = createOrderSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: formatZodError(parsed.error) });
+    }
+    const userId = req.profile!.id;
+
+    try {
+      // Deduplicate and sum quantities safely
+      const qtyMap = new Map<number, number>();
+      for (const item of parsed.data.items) {
+        qtyMap.set(item.productId, Math.min(20, (qtyMap.get(item.productId) || 0) + item.quantity));
+      }
+      const productIds = [...qtyMap.keys()];
+
+      const dbProducts = await db
+        .select()
+        .from(products)
+        .where(and(inArray(products.id, productIds), eq(products.status, 'published')));
+
+      if (dbProducts.length !== productIds.length) {
+        return res.status(400).json({
+          error: 'Un ou plusieurs produits de votre panier ne sont plus disponibles.',
+        });
+      }
+
+      // Compute authoritative server-side subtotal + server-side service fee (5%..10%)
+      let baseTotal = 0;
+      const lineItems = dbProducts.map((p) => {
+        const qty = qtyMap.get(p.id) || 1;
+        const subtotal = p.price * qty;
+        baseTotal += subtotal;
+        return {
+          productId: p.id,
+          quantity: qty,
+          unitPrice: p.price,
+          subtotal,
+        };
+      });
+
+      const feeCalc = await calculateServerFee({
+        baseAmount: baseTotal,
+        productId: dbProducts.length === 1 ? dbProducts[0].id : null,
+        paymentMethod: parsed.data.paymentMethod,
+      });
+      const totalAmount = feeCalc.totalAmount;
+      const defaultBen = await resolveDefaultBeneficiary(parsed.data.paymentMethod);
+
+      const orderNumber = generateReference('ORD');
+      const transactionReference = generateReference('PAY');
+
+      // ALWAYS pending until verified by administrator (or signed aggregator webhook)
+      const result = await db.transaction(async (tx) => {
+        const [createdOrder] = await tx
+          .insert(orders)
+          .values({
+            userId,
+            orderNumber,
+            baseAmount: feeCalc.baseAmount,
+            serviceFeeAmount: feeCalc.serviceFeeAmount,
+            feeRateBps: feeCalc.feeRateBps,
+            totalAmount,
+            currency: 'XAF',
+            orderStatus: 'pending',
+            notes: parsed.data.notes || '',
+          })
+          .returning();
+
+        await tx.insert(orderItems).values(
+          lineItems.map((li) => ({
+            orderId: createdOrder.id,
+            productId: li.productId,
+            quantity: li.quantity,
+            unitPrice: li.unitPrice,
+            subtotal: li.subtotal,
+          }))
+        );
+
+        const [createdPayment] = await tx
+          .insert(payments)
+          .values({
+            userId,
+            orderId: createdOrder.id,
+            beneficiaryId: defaultBen?.id ?? null,
+            beneficiaryLabel: defaultBen
+              ? `${defaultBen.operatorName} · ${defaultBen.receptionNumber || defaultBen.beneficiaryName}`
+              : '',
+            provider: 'manual',
+            transactionReference,
+            baseAmount: feeCalc.baseAmount,
+            serviceFeeAmount: feeCalc.serviceFeeAmount,
+            feeRateBps: feeCalc.feeRateBps,
+            amount: totalAmount,
+            currency: 'XAF',
+            paymentMethod: parsed.data.paymentMethod,
+            paymentStatus: 'pending',
+          })
+          .returning();
+
+        return { order: createdOrder, payment: createdPayment };
+      });
+
+      await createUserNotification({
+        userId,
+        title: `Commande créée (${orderNumber})`,
+        message: `Montant : ${totalAmount.toLocaleString('fr-FR')} FCFA (dont frais de service : ${feeCalc.serviceFeeAmount.toLocaleString('fr-FR')} FCFA). Statut : en attente de paiement manuel (réf. ${transactionReference}).`,
+        kind: 'order',
+      });
+
+      await notifyAllAdmins({
+        title: `Nouvelle commande (${orderNumber})`,
+        message: `${req.profile!.fullName || req.profile!.email} — ${totalAmount.toLocaleString('fr-FR')} FCFA (${lineItems.length} article(s), réf. ${transactionReference}).`,
+        kind: 'order',
+      });
+
+      await writeAuditLog({
+        req,
+        action: 'order.created',
+        entityType: 'order',
+        entityId: result.order.id,
+        summary: `Commande ${orderNumber} créée (${totalAmount} FCFA dont ${feeCalc.serviceFeeAmount} FCFA de frais)`,
+        metadata: { transactionReference, feeRateBps: feeCalc.feeRateBps },
+      });
+
+      return res.status(201).json({
+        order: result.order,
+        payment: result.payment,
+        feeBreakdown: feeCalc,
+        manualMode: true,
+        message:
+          'Commande enregistrée au statut « En attente de paiement ». Effectuez votre règlement manuel et saisissez la référence de transaction pour validation.',
+      });
+    } catch (error) {
+      console.error('POST /api/orders error:', error);
+      return res.status(500).json({ error: 'Impossible d’enregistrer votre commande.' });
+    }
+  });
+
+  app.post(
+    '/api/payments/:id/submit-proof',
+    requireAuth,
+    transactionLimiter,
+    async (req: AuthRequest, res) => {
+      const id = parsePositiveInt(getParam(req, 'id'));
+      if (!id) return res.status(400).json({ error: 'Identifiant de paiement invalide.' });
+
+      const parsed = submitPaymentProofSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: formatZodError(parsed.error) });
+      }
+
+      try {
+        const [payment] = await db
+          .select()
+          .from(payments)
+          .where(and(eq(payments.id, id), eq(payments.userId, req.profile!.id)))
+          .limit(1);
+
+        if (!payment) {
+          return res.status(404).json({ error: 'Paiement introuvable.' });
+        }
+        if (payment.paymentStatus === 'paid') {
+          return res.status(400).json({ error: 'Ce paiement a déjà été confirmé.' });
+        }
+        if (payment.paymentStatus === 'cancelled' || payment.paymentStatus === 'refunded') {
+          return res.status(400).json({ error: 'Ce paiement n’est plus modifiable.' });
+        }
+
+        const updated = await db.transaction(async (tx) => {
+          const [p] = await tx
+            .update(payments)
+            .set({
+              clientProofReference: parsed.data.clientProofReference,
+              clientProofNote: parsed.data.clientProofNote || '',
+              paymentMethod: parsed.data.paymentMethod || payment.paymentMethod,
+              paymentStatus: 'processing', // NEVER paid automatically!
+              updatedAt: new Date(),
+            })
+            .where(eq(payments.id, payment.id))
+            .returning();
+
+          if (payment.orderId) {
+            await tx
+              .update(orders)
+              .set({ orderStatus: 'processing', updatedAt: new Date() })
+              .where(eq(orders.id, payment.orderId));
+          }
+          if (payment.enrollmentId) {
+            await tx
+              .update(enrollments)
+              .set({ paymentStatus: 'processing', updatedAt: new Date() })
+              .where(eq(enrollments.id, payment.enrollmentId));
+          }
+          return p;
+        });
+
+        await createUserNotification({
+          userId: req.profile!.id,
+          title: 'Justificatif transmis pour vérification',
+          message: `Référence transmise : ${parsed.data.clientProofReference}. Un administrateur va vérifier et confirmer votre paiement (${payment.transactionReference}).`,
+          kind: 'payment',
+        });
+
+        await notifyAllAdmins({
+          title: `Justificatif transmis (${payment.transactionReference})`,
+          message: `${req.profile!.fullName || req.profile!.email} a transmis la référence « ${parsed.data.clientProofReference} » (${payment.amount.toLocaleString('fr-FR')} FCFA).`,
+          kind: 'payment',
+        });
+
+        await runFraudDetectionScan({ onlyPaymentId: payment.id, notifyAdminsOnNew: true });
+
+        await writeAuditLog({
+          req,
+          action: 'payment.proof_submitted',
+          entityType: 'payment',
+          entityId: payment.id,
+          summary: `Justificatif soumis pour ${payment.transactionReference} (réf. client : ${parsed.data.clientProofReference})`,
+          metadata: { clientProofReference: parsed.data.clientProofReference },
+        });
+
+        return res.json({
+          payment: updated,
+          message:
+            'Votre référence de paiement a été transmise. Le statut passe en cours de vérification par un administrateur.',
+        });
+      } catch (error) {
+        console.error('POST /api/payments/:id/submit-proof error:', error);
+        return res.status(500).json({ error: 'Impossible d’enregistrer votre justificatif.' });
+      }
+    }
+  );
+
+  app.post('/api/notifications/read-all', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      await db
+        .update(notifications)
+        .set({ isRead: true })
+        .where(eq(notifications.userId, req.profile!.id));
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('POST /api/notifications/read-all error:', error);
+      return res.status(500).json({ error: 'Impossible de marquer les notifications comme lues.' });
+    }
+  });
+
+  // =========================================================================
+  // SECURE PRIVATE DOWNLOADS (TEMPORARY SIGNED TOKENS + ENTITLEMENT RE-CHECK)
+  // =========================================================================
+  app.post('/api/downloads/token', requireAuth, downloadLimiter, async (req: AuthRequest, res) => {
+    const parsed = downloadTokenRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Demande de téléchargement invalide.' });
+    }
+
+    const userId = req.profile!.id;
+    const role = req.profile!.role;
+
+    try {
+      if (parsed.data.kind === 'product') {
+        const [product] = await db
+          .select()
+          .from(products)
+          .where(eq(products.id, parsed.data.itemId))
+          .limit(1);
+
+        if (!product) {
+          return res.status(404).json({ error: 'Produit introuvable.' });
+        }
+
+        const entitled = await checkProductEntitlement(userId, role, product.id);
+        if (!entitled) {
+          return res.status(403).json({
+            error:
+              'Téléchargement verrouillé : votre commande doit être confirmée (statut payé) par l’administration.',
+          });
+        }
+
+        const resolved = resolvePrivateFilePath(product.storagePath);
+        if (!resolved || !fs.existsSync(resolved)) {
+          return res.status(404).json({ error: 'Fichier privé non disponible sur le serveur.' });
+        }
+
+        const token = signDownloadToken({
+          userId,
+          kind: 'product',
+          itemId: product.id,
+          file: path.basename(resolved),
+        });
+
+        return res.json({
+          downloadUrl: `/api/downloads/file?token=${encodeURIComponent(token)}`,
+          expiresInSeconds: 120,
+          fileName: path.basename(resolved),
+        });
+      }
+
+      // Course resource
+      const [resource] = await db
+        .select()
+        .from(resources)
+        .where(eq(resources.id, parsed.data.itemId))
+        .limit(1);
+
+      if (!resource) {
+        return res.status(404).json({ error: 'Ressource introuvable.' });
+      }
+
+      const entitled = await checkResourceEntitlement(userId, role, resource);
+      if (!entitled) {
+        return res.status(403).json({
+          error: 'Accès réservé aux apprenants dont l’inscription est confirmée.',
+        });
+      }
+
+      const resolved = resolvePrivateFilePath(resource.filePath);
+      if (!resolved || !fs.existsSync(resolved)) {
+        return res.status(404).json({ error: 'Fichier pédagogique non disponible sur le serveur.' });
+      }
+
+      const token = signDownloadToken({
+        userId,
+        kind: 'resource',
+        itemId: resource.id,
+        file: path.basename(resolved),
+      });
+
+      return res.json({
+        downloadUrl: `/api/downloads/file?token=${encodeURIComponent(token)}`,
+        expiresInSeconds: 120,
+        fileName: path.basename(resolved),
+      });
+    } catch (error) {
+      console.error('POST /api/downloads/token error:', error);
+      return res.status(500).json({ error: 'Impossible de générer le lien de téléchargement.' });
+    }
+  });
+
+  app.get('/api/downloads/file', downloadLimiter, async (req, res) => {
+    const rawToken = typeof req.query.token === 'string' ? req.query.token : '';
+    const payload = verifyDownloadToken(rawToken);
+    if (!payload) {
+      return res.status(401).json({ error: 'Lien de téléchargement expiré ou invalide.' });
+    }
+
+    try {
+      const [user] = await db
+        .select({ id: profiles.id, role: profiles.role })
+        .from(profiles)
+        .where(eq(profiles.id, payload.userId))
+        .limit(1);
+
+      if (!user) {
+        return res.status(403).json({ error: 'Accès non autorisé.' });
+      }
+
+      let expectedFile = '';
+      if (payload.kind === 'product') {
+        const [product] = await db
+          .select()
+          .from(products)
+          .where(eq(products.id, payload.itemId))
+          .limit(1);
+        if (!product) return res.status(404).json({ error: 'Fichier introuvable.' });
+        const entitled = await checkProductEntitlement(user.id, user.role, product.id);
+        if (!entitled) return res.status(403).json({ error: 'Autorisation révoquée ou manquante.' });
+        expectedFile = product.storagePath;
+      } else {
+        const [resource] = await db
+          .select()
+          .from(resources)
+          .where(eq(resources.id, payload.itemId))
+          .limit(1);
+        if (!resource) return res.status(404).json({ error: 'Ressource introuvable.' });
+        const entitled = await checkResourceEntitlement(user.id, user.role, resource);
+        if (!entitled) return res.status(403).json({ error: 'Autorisation révoquée ou manquante.' });
+        expectedFile = resource.filePath;
+      }
+
+      const resolved = resolvePrivateFilePath(expectedFile);
+      if (!resolved || path.basename(resolved) !== payload.file || !fs.existsSync(resolved)) {
+        return res.status(404).json({ error: 'Fichier introuvable.' });
+      }
+
+      res.setHeader('Cache-Control', 'no-store, private, max-age=0');
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      return res.download(resolved, path.basename(resolved));
+    } catch (error) {
+      console.error('GET /api/downloads/file error:', error);
+      return res.status(500).json({ error: 'Erreur lors du téléchargement sécurisé.' });
+    }
+  });
+
+  // =========================================================================
+  // PAYMENT AGGREGATOR WEBHOOK ENDPOINT (PREPARED FOR FUTURE ACTIVATION)
+  // =========================================================================
+  app.post('/api/webhooks/payment', webhookLimiter, async (req, res) => {
+    if (!process.env.PAYMENT_WEBHOOK_SECRET?.trim()) {
+      return res.status(503).json({
+        error:
+          'Agrégateur de paiement non encore contractualisé/configuré. Utilisez la validation manuelle dans le tableau de bord administrateur.',
+      });
+    }
+
+    const rawBody = (req as Request & { rawBody?: string }).rawBody || '';
+    const signature = req.header('x-ludo-signature') || req.header('x-webhook-signature');
+    if (!verifyWebhookSignature(rawBody, signature)) {
+      return res.status(401).json({ error: 'Signature webhook invalide.' });
+    }
+
+    const transactionReference =
+      typeof req.body?.transaction_reference === 'string' ? req.body.transaction_reference.trim() : '';
+    const status = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
+
+    if (!transactionReference || !['paid', 'failed', 'cancelled', 'refunded'].includes(status)) {
+      return res.status(400).json({ error: 'Charge utile webhook incomplète ou statut non supporté.' });
+    }
+
+    try {
+      const [payment] = await db
+        .select()
+        .from(payments)
+        .where(eq(payments.transactionReference, transactionReference))
+        .limit(1);
+
+      if (!payment) {
+        return res.status(404).json({ error: 'Transaction inconnue.' });
+      }
+
+      // Verify server-side amount if provided by aggregator
+      if (typeof req.body?.amount === 'number' && req.body.amount !== payment.amount) {
+        return res.status(400).json({ error: 'Montant incohérent avec la transaction enregistrée.' });
+      }
+
+      await db.transaction(async (tx) => {
+        await tx
+          .update(payments)
+          .set({
+            paymentStatus: status,
+            provider: typeof req.body?.provider === 'string' ? req.body.provider : 'aggregator',
+            paidAt: status === 'paid' ? new Date() : payment.paidAt,
+            updatedAt: new Date(),
+          })
+          .where(eq(payments.id, payment.id));
+
+        if (payment.orderId) {
+          await tx
+            .update(orders)
+            .set({ orderStatus: status, updatedAt: new Date() })
+            .where(eq(orders.id, payment.orderId));
+        }
+
+        if (payment.enrollmentId) {
+          await tx
+            .update(enrollments)
+            .set({
+              paymentStatus: status,
+              enrollmentStatus: status === 'paid' ? 'active' : 'pending',
+              updatedAt: new Date(),
+            })
+            .where(eq(enrollments.id, payment.enrollmentId));
+        }
+      });
+
+      return res.json({ received: true });
+    } catch (error) {
+      console.error('POST /api/webhooks/payment error:', error);
+      return res.status(500).json({ error: 'Erreur de traitement webhook.' });
+    }
+  });
+
+  // =========================================================================
+  // ADMIN & INSTRUCTOR PROTECTED ROUTES (STRICT RBAC)
+  // =========================================================================
+  const adminOnly = [requireAuth, requireRole(['admin'])];
+  const staffOnly = [requireAuth, requireRole(['admin', 'instructor'])];
+
+  app.get('/api/admin/overview', ...adminOnly, async (_req, res) => {
+    try {
+      const [
+        allProfiles,
+        allCourses,
+        allProducts,
+        allOrders,
+        allPayments,
+        allEnrollments,
+        allRequests,
+        allMessages,
+      ] = await Promise.all([
+        db.select().from(profiles).orderBy(desc(profiles.createdAt)),
+        db.select().from(courses),
+        db.select().from(products),
+        db.select().from(orders).orderBy(desc(orders.createdAt)),
+        db.select().from(payments).orderBy(desc(payments.createdAt)),
+        db.select().from(enrollments).orderBy(desc(enrollments.createdAt)),
+        db.select().from(serviceRequests).orderBy(desc(serviceRequests.createdAt)),
+        db.select().from(contactMessages).orderBy(desc(contactMessages.createdAt)),
+      ]);
+
+      const confirmedPayments = allPayments.filter((p) => p.paymentStatus === 'paid');
+      const pendingManualPayments = allPayments.filter(
+        (p) => p.paymentStatus === 'pending' || p.paymentStatus === 'processing'
+      );
+      const totalRevenueXaf = confirmedPayments.reduce((sum, p) => sum + p.amount, 0);
+
+      // Build 6-month series (real counts/revenue from DB)
+      const months: Array<{
+        key: string;
+        label: string;
+        revenueXaf: number;
+        orders: number;
+        enrollments: number;
+        quotes: number;
+      }> = [];
+      const now = new Date();
+      const monthNames = [
+        'Jan',
+        'Fév',
+        'Mar',
+        'Avr',
+        'Mai',
+        'Juin',
+        'Juil',
+        'Août',
+        'Sep',
+        'Oct',
+        'Nov',
+        'Déc',
+      ];
+      for (let i = 5; i >= 0; i--) {
+        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+        months.push({
+          key,
+          label: `${monthNames[d.getMonth()]} ${String(d.getFullYear()).slice(-2)}`,
+          revenueXaf: 0,
+          orders: 0,
+          enrollments: 0,
+          quotes: 0,
+        });
+      }
+      const monthMap = new Map(months.map((m) => [m.key, m]));
+      const toMonthKey = (d: Date | string) => {
+        const dt = new Date(d);
+        return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+      };
+
+      for (const p of confirmedPayments) {
+        const bucket = monthMap.get(toMonthKey(p.paidAt || p.createdAt));
+        if (bucket) bucket.revenueXaf += p.amount;
+      }
+      for (const o of allOrders) {
+        const bucket = monthMap.get(toMonthKey(o.createdAt));
+        if (bucket) bucket.orders += 1;
+      }
+      for (const e of allEnrollments) {
+        const bucket = monthMap.get(toMonthKey(e.createdAt));
+        if (bucket) bucket.enrollments += 1;
+      }
+      for (const q of allRequests) {
+        const bucket = monthMap.get(toMonthKey(q.createdAt));
+        if (bucket) bucket.quotes += 1;
+      }
+
+      const recentActivities = [
+        ...allPayments.slice(0, 5).map((p) => ({
+          id: `pay-${p.id}`,
+          type: 'payment',
+          title: `Paiement ${p.transactionReference} (${p.paymentStatus})`,
+          meta: `${p.amount.toLocaleString('fr-FR')} FCFA · ${p.paymentMethod}`,
+          createdAt: p.createdAt,
+        })),
+        ...allRequests.slice(0, 5).map((r) => ({
+          id: `req-${r.id}`,
+          type: 'quote',
+          title: `Devis ${r.referenceCode} — ${r.fullName}`,
+          meta: r.serviceType,
+          createdAt: r.createdAt,
+        })),
+        ...allEnrollments.slice(0, 5).map((e) => ({
+          id: `enr-${e.id}`,
+          type: 'enrollment',
+          title: `Inscription ${e.enrollmentNumber} (${e.enrollmentStatus})`,
+          meta: `${e.amountDue.toLocaleString('fr-FR')} FCFA`,
+          createdAt: e.createdAt,
+        })),
+        ...allMessages.slice(0, 4).map((m) => ({
+          id: `msg-${m.id}`,
+          type: 'message',
+          title: `Message de ${m.fullName}`,
+          meta: m.subject,
+          createdAt: m.createdAt,
+        })),
+      ]
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+        .slice(0, 10);
+
+      const distinctLearners = new Set(
+        allEnrollments.filter((e) => e.enrollmentStatus !== 'cancelled').map((e) => e.userId)
+      );
+
+      return res.json({
+        kpis: {
+          totalClients: allProfiles.length,
+          totalStudents: Math.max(
+            distinctLearners.size,
+            allProfiles.filter((u) => u.role === 'student').length
+          ),
+          activeCourses: allCourses.filter((c) => c.status === 'published').length,
+          totalCourses: allCourses.length,
+          totalProducts: allProducts.filter((p) => p.status === 'published').length,
+          ordersReceived: allOrders.length,
+          confirmedPayments: confirmedPayments.length,
+          pendingManualPayments: pendingManualPayments.length,
+          revenueXaf: totalRevenueXaf,
+          serviceRequests: allRequests.length,
+          newServiceRequests: allRequests.filter((r) => r.requestStatus === 'new').length,
+          unreadMessages: allMessages.filter((m) => m.status === 'unread').length,
+        },
+        monthlySeries: months,
+        recentActivities,
+      });
+    } catch (error) {
+      console.error('GET /api/admin/overview error:', error);
+      return res.status(500).json({ error: 'Impossible de charger les indicateurs.' });
+    }
+  });
+
+  app.get('/api/admin/storage-files', ...staffOnly, (_req, res) => {
+    try {
+      if (!fs.existsSync(PRIVATE_STORAGE_DIR)) {
+        return res.json([]);
+      }
+      const files = fs
+        .readdirSync(PRIVATE_STORAGE_DIR)
+        .filter((f) => !f.startsWith('.') && fs.statSync(path.join(PRIVATE_STORAGE_DIR, f)).isFile())
+        .sort();
+      return res.json(files);
+    } catch (error) {
+      console.error('GET /api/admin/storage-files error:', error);
+      return res.status(500).json({ error: 'Impossible de lister les fichiers privés.' });
+    }
+  });
+
+  // Users & Roles
+  app.get('/api/admin/users', ...adminOnly, async (_req, res) => {
+    try {
+      const rows = await db.select().from(profiles).orderBy(desc(profiles.createdAt));
+      return res.json(rows);
+    } catch (error) {
+      console.error('GET /api/admin/users error:', error);
+      return res.status(500).json({ error: 'Impossible de charger les utilisateurs.' });
+    }
+  });
+
+  app.patch('/api/admin/users/:id/role', ...adminOnly, async (req: AuthRequest, res) => {
+    const id = parsePositiveInt(getParam(req, 'id'));
+    const roleParsed = roleEnum.safeParse(req.body?.role);
+    if (!id || !roleParsed.success) {
+      return res.status(400).json({ error: 'Identifiant ou rôle invalide.' });
+    }
+
+    try {
+      if (id === req.profile!.id && roleParsed.data !== 'admin') {
+        const admins = await db.select({ id: profiles.id }).from(profiles).where(eq(profiles.role, 'admin'));
+        if (admins.length <= 1) {
+          return res.status(400).json({
+            error: 'Action refusée : vous ne pouvez pas retirer le dernier rôle administrateur.',
+          });
+        }
+      }
+      const [updated] = await db
+        .update(profiles)
+        .set({ role: roleParsed.data, updatedAt: new Date() })
+        .where(eq(profiles.id, id))
+        .returning();
+      if (!updated) return res.status(404).json({ error: 'Utilisateur introuvable.' });
+      return res.json(updated);
+    } catch (error) {
+      console.error('PATCH /api/admin/users/:id/role error:', error);
+      return res.status(500).json({ error: 'Impossible de modifier le rôle.' });
+    }
+  });
+
+  // Courses, Sessions, Lessons, Resources
+  app.get('/api/admin/courses', ...staffOnly, async (_req, res) => {
+    try {
+      const [courseRows, sessionRows, lessonRows, resourceRows] = await Promise.all([
+        db.select().from(courses).orderBy(desc(courses.featured), asc(courses.id)),
+        db.select().from(courseSessions).orderBy(asc(courseSessions.id)),
+        db.select().from(lessons).orderBy(asc(lessons.position)),
+        db.select().from(resources).orderBy(asc(resources.id)),
+      ]);
+      return res.json(
+        courseRows.map((c) => ({
+          ...c,
+          sessions: sessionRows.filter((s) => s.courseId === c.id),
+          lessons: lessonRows.filter((l) => l.courseId === c.id),
+          resources: resourceRows.filter((r) => r.courseId === c.id),
+        }))
+      );
+    } catch (error) {
+      console.error('GET /api/admin/courses error:', error);
+      return res.status(500).json({ error: 'Impossible de charger les formations.' });
+    }
+  });
+
+  app.post('/api/admin/courses', ...adminOnly, async (req, res) => {
+    const parsed = courseInputSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: formatZodError(parsed.error) });
+    try {
+      const slug = slugify(parsed.data.slug || parsed.data.title) || `formation-${Date.now()}`;
+      const [created] = await db
+        .insert(courses)
+        .values({
+          ...parsed.data,
+          slug,
+          price: parsed.data.price === undefined ? null : parsed.data.price,
+        })
+        .returning();
+      return res.status(201).json(created);
+    } catch (error) {
+      console.error('POST /api/admin/courses error:', error);
+      return res.status(500).json({ error: 'Impossible de créer la formation (vérifiez le slug unique).' });
+    }
+  });
+
+  app.patch('/api/admin/courses/:id', ...adminOnly, async (req, res) => {
+    const id = parsePositiveInt(getParam(req, 'id'));
+    if (!id) return res.status(400).json({ error: 'Identifiant invalide.' });
+    const parsed = courseInputSchema.partial().safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: formatZodError(parsed.error) });
+    try {
+      const updateValues: Record<string, unknown> = { ...parsed.data, updatedAt: new Date() };
+      if (parsed.data.slug) updateValues.slug = slugify(parsed.data.slug);
+      const [updated] = await db.update(courses).set(updateValues).where(eq(courses.id, id)).returning();
+      if (!updated) return res.status(404).json({ error: 'Formation introuvable.' });
+      return res.json(updated);
+    } catch (error) {
+      console.error('PATCH /api/admin/courses/:id error:', error);
+      return res.status(500).json({ error: 'Impossible de modifier la formation.' });
+    }
+  });
+
+  app.delete('/api/admin/courses/:id', ...adminOnly, async (req, res) => {
+    const id = parsePositiveInt(getParam(req, 'id'));
+    if (!id) return res.status(400).json({ error: 'Identifiant invalide.' });
+    try {
+      const deleted = await db.delete(courses).where(eq(courses.id, id)).returning({ id: courses.id });
+      if (!deleted[0]) return res.status(404).json({ error: 'Formation introuvable.' });
+      return res.json({ deleted: true, id });
+    } catch (error) {
+      console.error('DELETE /api/admin/courses/:id error:', error);
+      return res.status(500).json({ error: 'Impossible de supprimer cette formation.' });
+    }
+  });
+
+  app.post('/api/admin/sessions', ...adminOnly, async (req, res) => {
+    const parsed = sessionInputSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: formatZodError(parsed.error) });
+    try {
+      const [created] = await db
+        .insert(courseSessions)
+        .values({
+          courseId: parsed.data.courseId,
+          title: parsed.data.title,
+          startDate: parsed.data.startDate || null,
+          endDate: parsed.data.endDate || null,
+          scheduleNote: parsed.data.scheduleNote || '',
+          capacity: parsed.data.capacity,
+          status: parsed.data.status,
+        })
+        .returning();
+      return res.status(201).json(created);
+    } catch (error) {
+      console.error('POST /api/admin/sessions error:', error);
+      return res.status(500).json({ error: 'Impossible de créer la session.' });
+    }
+  });
+
+  app.patch('/api/admin/sessions/:id', ...adminOnly, async (req, res) => {
+    const id = parsePositiveInt(getParam(req, 'id'));
+    if (!id) return res.status(400).json({ error: 'Identifiant invalide.' });
+    const parsed = sessionInputSchema.partial().safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: formatZodError(parsed.error) });
+    try {
+      const [updated] = await db
+        .update(courseSessions)
+        .set({ ...parsed.data, updatedAt: new Date() })
+        .where(eq(courseSessions.id, id))
+        .returning();
+      if (!updated) return res.status(404).json({ error: 'Session introuvable.' });
+      return res.json(updated);
+    } catch (error) {
+      console.error('PATCH /api/admin/sessions/:id error:', error);
+      return res.status(500).json({ error: 'Impossible de modifier la session.' });
+    }
+  });
+
+  app.delete('/api/admin/sessions/:id', ...adminOnly, async (req, res) => {
+    const id = parsePositiveInt(getParam(req, 'id'));
+    if (!id) return res.status(400).json({ error: 'Identifiant invalide.' });
+    try {
+      await db.delete(courseSessions).where(eq(courseSessions.id, id));
+      return res.json({ deleted: true, id });
+    } catch (error) {
+      console.error('DELETE /api/admin/sessions/:id error:', error);
+      return res.status(500).json({ error: 'Impossible de supprimer la session.' });
+    }
+  });
+
+  app.post('/api/admin/lessons', ...staffOnly, async (req, res) => {
+    const parsed = lessonInputSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: formatZodError(parsed.error) });
+    try {
+      const [created] = await db.insert(lessons).values(parsed.data).returning();
+      return res.status(201).json(created);
+    } catch (error) {
+      console.error('POST /api/admin/lessons error:', error);
+      return res.status(500).json({ error: 'Impossible d’ajouter la leçon.' });
+    }
+  });
+
+  app.delete('/api/admin/lessons/:id', ...staffOnly, async (req, res) => {
+    const id = parsePositiveInt(getParam(req, 'id'));
+    if (!id) return res.status(400).json({ error: 'Identifiant invalide.' });
+    try {
+      await db.delete(lessons).where(eq(lessons.id, id));
+      return res.json({ deleted: true, id });
+    } catch (error) {
+      console.error('DELETE /api/admin/lessons/:id error:', error);
+      return res.status(500).json({ error: 'Impossible de supprimer la leçon.' });
+    }
+  });
+
+  app.post('/api/admin/resources', ...staffOnly, async (req, res) => {
+    const parsed = resourceInputSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: formatZodError(parsed.error) });
+    try {
+      const resolved = resolvePrivateFilePath(parsed.data.filePath);
+      if (!resolved) return res.status(400).json({ error: 'Nom de fichier privé invalide.' });
+      const [created] = await db
+        .insert(resources)
+        .values({ ...parsed.data, filePath: path.basename(resolved) })
+        .returning();
+      return res.status(201).json(created);
+    } catch (error) {
+      console.error('POST /api/admin/resources error:', error);
+      return res.status(500).json({ error: 'Impossible d’ajouter la ressource.' });
+    }
+  });
+
+  app.delete('/api/admin/resources/:id', ...staffOnly, async (req, res) => {
+    const id = parsePositiveInt(getParam(req, 'id'));
+    if (!id) return res.status(400).json({ error: 'Identifiant invalide.' });
+    try {
+      await db.delete(resources).where(eq(resources.id, id));
+      return res.json({ deleted: true, id });
+    } catch (error) {
+      console.error('DELETE /api/admin/resources/:id error:', error);
+      return res.status(500).json({ error: 'Impossible de supprimer la ressource.' });
+    }
+  });
+
+  // Enrollments
+  app.get('/api/admin/enrollments', ...adminOnly, async (_req, res) => {
+    try {
+      const rows = await db
+        .select({
+          id: enrollments.id,
+          enrollmentNumber: enrollments.enrollmentNumber,
+          paymentStatus: enrollments.paymentStatus,
+          enrollmentStatus: enrollments.enrollmentStatus,
+          progress: enrollments.progress,
+          amountDue: enrollments.amountDue,
+          createdAt: enrollments.createdAt,
+          userId: enrollments.userId,
+          userName: profiles.fullName,
+          userEmail: profiles.email,
+          courseId: enrollments.courseId,
+          courseTitle: courses.title,
+          sessionId: enrollments.sessionId,
+        })
+        .from(enrollments)
+        .innerJoin(profiles, eq(enrollments.userId, profiles.id))
+        .innerJoin(courses, eq(enrollments.courseId, courses.id))
+        .orderBy(desc(enrollments.createdAt));
+      return res.json(rows);
+    } catch (error) {
+      console.error('GET /api/admin/enrollments error:', error);
+      return res.status(500).json({ error: 'Impossible de charger les inscriptions.' });
+    }
+  });
+
+  app.patch('/api/admin/enrollments/:id', ...adminOnly, async (req, res) => {
+    const id = parsePositiveInt(getParam(req, 'id'));
+    const nextStatus = req.body?.enrollmentStatus;
+    if (!id || !['pending', 'active', 'completed', 'cancelled'].includes(nextStatus)) {
+      return res.status(400).json({ error: 'Paramètres invalides.' });
+    }
+    try {
+      const [updated] = await db
+        .update(enrollments)
+        .set({ enrollmentStatus: nextStatus, updatedAt: new Date() })
+        .where(eq(enrollments.id, id))
+        .returning();
+      if (!updated) return res.status(404).json({ error: 'Inscription introuvable.' });
+      return res.json(updated);
+    } catch (error) {
+      console.error('PATCH /api/admin/enrollments/:id error:', error);
+      return res.status(500).json({ error: 'Impossible de modifier l’inscription.' });
+    }
+  });
+
+  // Services & Service Requests (Quotes)
+  app.get('/api/admin/services', ...adminOnly, async (_req, res) => {
+    try {
+      const rows = await db.select().from(services).orderBy(asc(services.position));
+      return res.json(rows);
+    } catch (error) {
+      console.error('GET /api/admin/services error:', error);
+      return res.status(500).json({ error: 'Impossible de charger les services.' });
+    }
+  });
+
+  app.post('/api/admin/services', ...adminOnly, async (req, res) => {
+    const parsed = serviceInputSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: formatZodError(parsed.error) });
+    try {
+      const slug = slugify(parsed.data.title) || `service-${Date.now()}`;
+      const [created] = await db.insert(services).values({ ...parsed.data, slug }).returning();
+      return res.status(201).json(created);
+    } catch (error) {
+      console.error('POST /api/admin/services error:', error);
+      return res.status(500).json({ error: 'Impossible de créer le service.' });
+    }
+  });
+
+  app.patch('/api/admin/services/:id', ...adminOnly, async (req, res) => {
+    const id = parsePositiveInt(getParam(req, 'id'));
+    if (!id) return res.status(400).json({ error: 'Identifiant invalide.' });
+    const parsed = serviceInputSchema.partial().safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: formatZodError(parsed.error) });
+    try {
+      const [updated] = await db
+        .update(services)
+        .set({ ...parsed.data, updatedAt: new Date() })
+        .where(eq(services.id, id))
+        .returning();
+      if (!updated) return res.status(404).json({ error: 'Service introuvable.' });
+      return res.json(updated);
+    } catch (error) {
+      console.error('PATCH /api/admin/services/:id error:', error);
+      return res.status(500).json({ error: 'Impossible de modifier le service.' });
+    }
+  });
+
+  app.delete('/api/admin/services/:id', ...adminOnly, async (req, res) => {
+    const id = parsePositiveInt(getParam(req, 'id'));
+    if (!id) return res.status(400).json({ error: 'Identifiant invalide.' });
+    try {
+      await db.delete(services).where(eq(services.id, id));
+      return res.json({ deleted: true, id });
+    } catch (error) {
+      console.error('DELETE /api/admin/services/:id error:', error);
+      return res.status(500).json({ error: 'Impossible de supprimer le service.' });
+    }
+  });
+
+  app.get('/api/admin/service-requests', ...adminOnly, async (_req, res) => {
+    try {
+      const rows = await db.select().from(serviceRequests).orderBy(desc(serviceRequests.createdAt));
+      return res.json(rows);
+    } catch (error) {
+      console.error('GET /api/admin/service-requests error:', error);
+      return res.status(500).json({ error: 'Impossible de charger les demandes de devis.' });
+    }
+  });
+
+  app.patch('/api/admin/service-requests/:id', ...adminOnly, async (req, res) => {
+    const id = parsePositiveInt(getParam(req, 'id'));
+    const status = req.body?.requestStatus;
+    const adminNotes = typeof req.body?.adminNotes === 'string' ? req.body.adminNotes.slice(0, 1000) : undefined;
+    if (
+      !id ||
+      (status !== undefined &&
+        !['new', 'reviewing', 'quoted', 'accepted', 'completed', 'declined'].includes(status))
+    ) {
+      return res.status(400).json({ error: 'Statut de demande invalide.' });
+    }
+    try {
+      const updateData: Record<string, unknown> = { updatedAt: new Date() };
+      if (status !== undefined) updateData.requestStatus = status;
+      if (adminNotes !== undefined) updateData.adminNotes = adminNotes;
+      const [updated] = await db
+        .update(serviceRequests)
+        .set(updateData)
+        .where(eq(serviceRequests.id, id))
+        .returning();
+      if (!updated) return res.status(404).json({ error: 'Demande introuvable.' });
+      return res.json(updated);
+    } catch (error) {
+      console.error('PATCH /api/admin/service-requests/:id error:', error);
+      return res.status(500).json({ error: 'Impossible de mettre à jour la demande.' });
+    }
+  });
+
+  // Products
+  app.get('/api/admin/products', ...adminOnly, async (_req, res) => {
+    try {
+      const rows = await db.select().from(products).orderBy(desc(products.featured), asc(products.id));
+      return res.json(rows);
+    } catch (error) {
+      console.error('GET /api/admin/products error:', error);
+      return res.status(500).json({ error: 'Impossible de charger les produits.' });
+    }
+  });
+
+  app.post('/api/admin/products', ...adminOnly, async (req, res) => {
+    const parsed = productInputSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: formatZodError(parsed.error) });
+    try {
+      const resolved = resolvePrivateFilePath(parsed.data.storagePath);
+      if (!resolved) return res.status(400).json({ error: 'Nom de fichier privé invalide.' });
+      const slug = slugify(parsed.data.slug || parsed.data.title) || `produit-${Date.now()}`;
+      const [created] = await db
+        .insert(products)
+        .values({
+          ...parsed.data,
+          slug,
+          currency: 'XAF',
+          storagePath: path.basename(resolved),
+        })
+        .returning();
+      return res.status(201).json(created);
+    } catch (error) {
+      console.error('POST /api/admin/products error:', error);
+      return res.status(500).json({ error: 'Impossible de créer le produit.' });
+    }
+  });
+
+  app.patch('/api/admin/products/:id', ...adminOnly, async (req, res) => {
+    const id = parsePositiveInt(getParam(req, 'id'));
+    if (!id) return res.status(400).json({ error: 'Identifiant invalide.' });
+    const parsed = productInputSchema.partial().safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: formatZodError(parsed.error) });
+    try {
+      const updateData: Record<string, unknown> = { ...parsed.data, updatedAt: new Date() };
+      if (parsed.data.slug) updateData.slug = slugify(parsed.data.slug);
+      if (parsed.data.storagePath) {
+        const resolved = resolvePrivateFilePath(parsed.data.storagePath);
+        if (!resolved) return res.status(400).json({ error: 'Nom de fichier privé invalide.' });
+        updateData.storagePath = path.basename(resolved);
+      }
+      const [updated] = await db.update(products).set(updateData).where(eq(products.id, id)).returning();
+      if (!updated) return res.status(404).json({ error: 'Produit introuvable.' });
+      return res.json(updated);
+    } catch (error) {
+      console.error('PATCH /api/admin/products/:id error:', error);
+      return res.status(500).json({ error: 'Impossible de modifier le produit.' });
+    }
+  });
+
+  app.delete('/api/admin/products/:id', ...adminOnly, async (req, res) => {
+    const id = parsePositiveInt(getParam(req, 'id'));
+    if (!id) return res.status(400).json({ error: 'Identifiant invalide.' });
+    try {
+      await db.delete(products).where(eq(products.id, id));
+      return res.json({ deleted: true, id });
+    } catch (error) {
+      console.error('DELETE /api/admin/products/:id error:', error);
+      return res.status(409).json({
+        error: 'Impossible de supprimer un produit lié à une commande existante. Passez son statut en « archived ».',
+      });
+    }
+  });
+
+  // Orders & Manual Payments Review
+  app.get('/api/admin/orders', ...adminOnly, async (_req, res) => {
+    try {
+      const [orderRows, itemRows] = await Promise.all([
+        db
+          .select({
+            id: orders.id,
+            orderNumber: orders.orderNumber,
+            totalAmount: orders.totalAmount,
+            currency: orders.currency,
+            orderStatus: orders.orderStatus,
+            notes: orders.notes,
+            createdAt: orders.createdAt,
+            userName: profiles.fullName,
+            userEmail: profiles.email,
+          })
+          .from(orders)
+          .innerJoin(profiles, eq(orders.userId, profiles.id))
+          .orderBy(desc(orders.createdAt)),
+        db
+          .select({
+            orderId: orderItems.orderId,
+            productTitle: products.title,
+            quantity: orderItems.quantity,
+            unitPrice: orderItems.unitPrice,
+            subtotal: orderItems.subtotal,
+          })
+          .from(orderItems)
+          .innerJoin(products, eq(orderItems.productId, products.id)),
+      ]);
+      return res.json(
+        orderRows.map((o) => ({
+          ...o,
+          items: itemRows.filter((i) => i.orderId === o.id),
+        }))
+      );
+    } catch (error) {
+      console.error('GET /api/admin/orders error:', error);
+      return res.status(500).json({ error: 'Impossible de charger les commandes.' });
+    }
+  });
+
+  app.get('/api/admin/payments', ...adminOnly, async (_req, res) => {
+    try {
+      const rows = await db
+        .select({
+          id: payments.id,
+          userId: payments.userId,
+          orderId: payments.orderId,
+          enrollmentId: payments.enrollmentId,
+          provider: payments.provider,
+          transactionReference: payments.transactionReference,
+          clientProofReference: payments.clientProofReference,
+          clientProofNote: payments.clientProofNote,
+          amount: payments.amount,
+          currency: payments.currency,
+          paymentMethod: payments.paymentMethod,
+          paymentStatus: payments.paymentStatus,
+          adminNote: payments.adminNote,
+          paidAt: payments.paidAt,
+          createdAt: payments.createdAt,
+          userName: profiles.fullName,
+          userEmail: profiles.email,
+          userPhone: profiles.phone,
+        })
+        .from(payments)
+        .innerJoin(profiles, eq(payments.userId, profiles.id))
+        .orderBy(desc(payments.createdAt));
+      return res.json(rows);
+    } catch (error) {
+      console.error('GET /api/admin/payments error:', error);
+      return res.status(500).json({ error: 'Impossible de charger les paiements.' });
+    }
+  });
+
+  app.post('/api/admin/payments/:id/review', ...adminOnly, async (req: AuthRequest, res) => {
+    const id = parsePositiveInt(getParam(req, 'id'));
+    if (!id) return res.status(400).json({ error: 'Identifiant invalide.' });
+
+    const parsed = reviewPaymentSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: formatZodError(parsed.error) });
+
+    try {
+      const [payment] = await db.select().from(payments).where(eq(payments.id, id)).limit(1);
+      if (!payment) return res.status(404).json({ error: 'Paiement introuvable.' });
+
+      const decision = parsed.data.decision;
+
+      if (decision === 'note_only') {
+        const [updatedNote] = await db
+          .update(payments)
+          .set({
+            adminNote: parsed.data.adminNote || '',
+            reviewedBy: req.profile!.id,
+            ...(parsed.data.beneficiaryId !== undefined
+              ? { beneficiaryId: parsed.data.beneficiaryId }
+              : {}),
+            updatedAt: new Date(),
+          })
+          .where(eq(payments.id, payment.id))
+          .returning();
+
+        await writeAuditLog({
+          req,
+          action: 'payment.note_updated',
+          entityType: 'payment',
+          entityId: payment.id,
+          summary: `Commentaire administratif ajouté sur ${payment.transactionReference}`,
+          metadata: { adminNote: parsed.data.adminNote || '' },
+          severity: 'info',
+        });
+
+        return res.json({ payment: updatedNote, message: 'Commentaire administratif enregistré.' });
+      }
+
+      const updated = await db.transaction(async (tx) => {
+        const [nextPayment] = await tx
+          .update(payments)
+          .set({
+            paymentStatus: decision,
+            reviewedBy: req.profile!.id,
+            adminNote: parsed.data.adminNote || '',
+            verifiedByBankCheck:
+              decision === 'paid' ? Boolean(parsed.data.verifiedByBankCheck ?? true) : false,
+            ...(parsed.data.beneficiaryId !== undefined
+              ? { beneficiaryId: parsed.data.beneficiaryId }
+              : {}),
+            paidAt: decision === 'paid' ? new Date() : null,
+            updatedAt: new Date(),
+          })
+          .where(eq(payments.id, payment.id))
+          .returning();
+
+        if (payment.orderId) {
+          await tx
+            .update(orders)
+            .set({ orderStatus: decision, updatedAt: new Date() })
+            .where(eq(orders.id, payment.orderId));
+        }
+
+        if (payment.enrollmentId) {
+          await tx
+            .update(enrollments)
+            .set({
+              paymentStatus: decision,
+              enrollmentStatus:
+                decision === 'paid'
+                  ? 'active'
+                  : decision === 'cancelled' || decision === 'refunded'
+                    ? 'cancelled'
+                    : 'pending',
+              updatedAt: new Date(),
+            })
+            .where(eq(enrollments.id, payment.enrollmentId));
+
+          if (decision === 'paid') {
+            // Upgrade customer -> student automatically while preserving admin/instructor roles
+            await tx
+              .update(profiles)
+              .set({ role: 'student', updatedAt: new Date() })
+              .where(and(eq(profiles.id, payment.userId), eq(profiles.role, 'customer')));
+          }
+        }
+
+        return nextPayment;
+      });
+
+      const decisionMessages: Record<string, { title: string; body: string }> = {
+        paid: {
+          title: `Paiement confirmé (${payment.transactionReference})`,
+          body: payment.orderId
+            ? 'Votre paiement manuel a été validé. Vos produits numériques sont désormais téléchargeables en toute sécurité dans votre espace client.'
+            : 'Votre paiement manuel a été validé. Votre accès à la formation et aux ressources pédagogiques est maintenant actif.',
+        },
+        failed: {
+          title: `Paiement non validé (${payment.transactionReference})`,
+          body: `La vérification manuelle n’a pas abouti. ${parsed.data.adminNote ? `Note : ${parsed.data.adminNote}` : 'Veuillez vérifier votre référence et réessayer.'}`,
+        },
+        cancelled: {
+          title: `Paiement annulé (${payment.transactionReference})`,
+          body: `Cette opération a été annulée. ${parsed.data.adminNote || ''}`.trim(),
+        },
+        refunded: {
+          title: `Paiement remboursé (${payment.transactionReference})`,
+          body: `Un remboursement a été enregistré pour cette opération. ${parsed.data.adminNote || ''}`.trim(),
+        },
+      };
+
+      const msg = decisionMessages[decision];
+      await createUserNotification({
+        userId: payment.userId,
+        title: msg.title,
+        message: msg.body,
+        kind: 'payment',
+      });
+
+      await writeAuditLog({
+        req,
+        action: `payment.${decision}`,
+        entityType: 'payment',
+        entityId: payment.id,
+        summary: `Transaction ${payment.transactionReference} (${payment.amount.toLocaleString('fr-FR')} FCFA) : ${payment.paymentStatus} → ${decision}`,
+        metadata: {
+          previousStatus: payment.paymentStatus,
+          nextStatus: decision,
+          verifiedByBankCheck: Boolean(parsed.data.verifiedByBankCheck),
+          adminNote: parsed.data.adminNote || '',
+        },
+        severity: decision === 'paid' || decision === 'refunded' ? 'warning' : 'info',
+      });
+
+      return res.json({ payment: updated, message: `Statut du paiement mis à jour : ${decision}.` });
+    } catch (error) {
+      console.error('POST /api/admin/payments/:id/review error:', error);
+      return res.status(500).json({ error: 'Impossible de valider ce paiement.' });
+    }
+  });
+
+  // Testimonials
+  app.get('/api/admin/testimonials', ...adminOnly, async (_req, res) => {
+    try {
+      const rows = await db.select().from(testimonials).orderBy(asc(testimonials.position));
+      return res.json(rows);
+    } catch (error) {
+      console.error('GET /api/admin/testimonials error:', error);
+      return res.status(500).json({ error: 'Impossible de charger les témoignages.' });
+    }
+  });
+
+  app.post('/api/admin/testimonials', ...adminOnly, async (req, res) => {
+    const parsed = testimonialInputSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: formatZodError(parsed.error) });
+    try {
+      const [created] = await db.insert(testimonials).values(parsed.data).returning();
+      return res.status(201).json(created);
+    } catch (error) {
+      console.error('POST /api/admin/testimonials error:', error);
+      return res.status(500).json({ error: 'Impossible de créer le témoignage.' });
+    }
+  });
+
+  app.patch('/api/admin/testimonials/:id', ...adminOnly, async (req, res) => {
+    const id = parsePositiveInt(getParam(req, 'id'));
+    if (!id) return res.status(400).json({ error: 'Identifiant invalide.' });
+    const parsed = testimonialInputSchema.partial().safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: formatZodError(parsed.error) });
+    try {
+      const [updated] = await db
+        .update(testimonials)
+        .set({ ...parsed.data, updatedAt: new Date() })
+        .where(eq(testimonials.id, id))
+        .returning();
+      if (!updated) return res.status(404).json({ error: 'Témoignage introuvable.' });
+      return res.json(updated);
+    } catch (error) {
+      console.error('PATCH /api/admin/testimonials/:id error:', error);
+      return res.status(500).json({ error: 'Impossible de modifier le témoignage.' });
+    }
+  });
+
+  app.delete('/api/admin/testimonials/:id', ...adminOnly, async (req, res) => {
+    const id = parsePositiveInt(getParam(req, 'id'));
+    if (!id) return res.status(400).json({ error: 'Identifiant invalide.' });
+    try {
+      await db.delete(testimonials).where(eq(testimonials.id, id));
+      return res.json({ deleted: true, id });
+    } catch (error) {
+      console.error('DELETE /api/admin/testimonials/:id error:', error);
+      return res.status(500).json({ error: 'Impossible de supprimer le témoignage.' });
+    }
+  });
+
+  // Contact Messages
+  app.get('/api/admin/messages', ...adminOnly, async (_req, res) => {
+    try {
+      const rows = await db.select().from(contactMessages).orderBy(desc(contactMessages.createdAt));
+      return res.json(rows);
+    } catch (error) {
+      console.error('GET /api/admin/messages error:', error);
+      return res.status(500).json({ error: 'Impossible de charger les messages.' });
+    }
+  });
+
+  app.patch('/api/admin/messages/:id', ...adminOnly, async (req, res) => {
+    const id = parsePositiveInt(getParam(req, 'id'));
+    const status = req.body?.status;
+    if (!id || !['unread', 'read', 'replied', 'archived'].includes(status)) {
+      return res.status(400).json({ error: 'Statut invalide.' });
+    }
+    try {
+      const [updated] = await db
+        .update(contactMessages)
+        .set({ status, updatedAt: new Date() })
+        .where(eq(contactMessages.id, id))
+        .returning();
+      if (!updated) return res.status(404).json({ error: 'Message introuvable.' });
+      return res.json(updated);
+    } catch (error) {
+      console.error('PATCH /api/admin/messages/:id error:', error);
+      return res.status(500).json({ error: 'Impossible de modifier le message.' });
+    }
+  });
+
+  // Site Settings
+  app.get('/api/admin/settings', ...adminOnly, async (_req, res) => {
+    try {
+      const settings = await getMainSiteSettings();
+      return res.json(settings);
+    } catch (error) {
+      console.error('GET /api/admin/settings error:', error);
+      return res.status(500).json({ error: 'Impossible de charger les paramètres.' });
+    }
+  });
+
+  app.patch('/api/admin/settings', ...adminOnly, async (req, res) => {
+    const parsed = siteSettingsInputSchema.partial().safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: formatZodError(parsed.error) });
+    try {
+      const current = await getMainSiteSettings();
+      const [updated] = await db
+        .update(siteSettings)
+        .set({ ...parsed.data, updatedAt: new Date() })
+        .where(eq(siteSettings.id, current.id))
+        .returning();
+      await writeAuditLog({
+        req,
+        action: 'settings.updated',
+        entityType: 'site_settings',
+        entityId: updated.id,
+        summary: `Mise à jour des paramètres globaux du site (${updated.brandName})`,
+        severity: 'warning',
+      });
+      return res.json(updated);
+    } catch (error) {
+      console.error('PATCH /api/admin/settings error:', error);
+      return res.status(500).json({ error: 'Impossible d’enregistrer les paramètres.' });
+    }
+  });
+
+  // Register modernized back-office fintech, fraud, fee, beneficiary, analytics & audit routes
+  registerAdminFintechRoutes(app);
+
+  // 404 for unknown API routes
+  app.use('/api', (_req, res) => {
+    return res.status(404).json({ error: 'Endpoint API introuvable.' });
+  });
+
+  // Centralized Express error handler
+  app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('Unhandled server error:', err);
+    return res.status(500).json({ error: 'Une erreur interne est survenue. Veuillez réessayer.' });
+  });
+
+  // =========================================================================
+  // VITE DEV MIDDLEWARE / PRODUCTION STATIC SPA SERVING
+  // =========================================================================
+  if (!IS_PROD) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir, { index: false }));
+    app.get('/{*splat}', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Ludo_Consulting_Technolova server running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

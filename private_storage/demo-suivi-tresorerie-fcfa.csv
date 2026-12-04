@@ -1,0 +1,5 @@
+Date,Reference,Type,Categorie,Libelle,Client_Fournisseur,Mode_Paiement,Encaissement_XAF,Decaissement_XAF,Statut,Notes
+2026-01-05,LUDO-EX-001,Entree,Formation,Exemple inscription cohorte (a remplacer),Client Demo,Airtel Money,0,0,Modele,Saisissez vos montants reels en FCFA
+2026-01-10,LUDO-EX-002,Entree,Service,Exemple acompte prestation web,Entreprise Demo,Virement,0,0,Modele,Ligne de demonstration modifiable
+2026-01-15,LUDO-EX-003,Sortie,Infrastructure,Hebergement / Nom de domaine,Fournisseur Cloud,Carte bancaire,0,0,Modele,Suivi mensuel des charges
+2026-01-20,LUDO-EX-004,Entree,Boutique,Exemple vente produit numerique,Client Market,Moov Money,0,0,Modele,Rapprocher avec la reference commande
