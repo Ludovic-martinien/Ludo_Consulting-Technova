@@ -56,17 +56,26 @@
       "source": "/(.*)",
       "headers": [
         { "key": "X-Content-Type-Options", "value": "nosniff" },
-        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" }
+        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
+        { "key": "Cross-Origin-Opener-Policy", "value": "same-origin-allow-popups" }
       ]
     }
   ],
   "rewrites": [
     {
+      "source": "/__/auth/:path*",
+      "destination": "https://formidable-parser-t5xj8.firebaseapp.com/__/auth/:path*"
+    },
+    {
+      "source": "/__/firebase/init.json",
+      "destination": "https://formidable-parser-t5xj8.firebaseapp.com/__/firebase/init.json"
+    },
+    {
       "source": "/manifest.json",
       "destination": "/manifest.webmanifest"
     },
     {
-      "source": "/((?!api/|sw\\.js|registerSW\\.js|workbox-.*\\.js|manifest\\.webmanifest|version\\.json|offline\\.html|favicon\\.ico|favicon\\.svg|apple-touch-icon\\.png|icon-.*\\.png|splash/|assets/|src/assets/).*)",
+      "source": "/((?!api/|__/auth/|__/firebase/|sw\\.js|registerSW\\.js|workbox-.*\\.js|manifest\\.webmanifest|version\\.json|offline\\.html|favicon\\.ico|favicon\\.svg|apple-touch-icon\\.png|icon-.*\\.png|splash/|assets/|src/assets/).*)",
       "destination": "/index.html"
     }
   ]

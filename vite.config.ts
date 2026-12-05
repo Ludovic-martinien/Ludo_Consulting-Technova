@@ -194,14 +194,18 @@ export default defineConfig(({ command }) => {
             /^\/manifest\.json$/,
             /^\/offline\.html$/,
             /^\/__\/auth\//,
+            /^\/__\/firebase\//,
             /^\/@vite\//,
           ],
           runtimeCaching: [
-            // 1. Version endpoint: ALWAYS bypass cache to detect new deployments instantly
+            // 1. Version endpoint & Firebase Auth reverse proxy: ALWAYS bypass cache
             {
               urlPattern: ({ url }) =>
                 url.origin === self.location.origin &&
-                (url.pathname === '/version.json' || url.pathname === '/api/app-version'),
+                (url.pathname === '/version.json' ||
+                  url.pathname === '/api/app-version' ||
+                  url.pathname.startsWith('/__/auth/') ||
+                  url.pathname.startsWith('/__/firebase/')),
               handler: 'NetworkOnly',
             },
             // 2. Firebase Auth & Google OAuth domains: NEVER cache

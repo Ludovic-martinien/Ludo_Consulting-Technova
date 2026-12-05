@@ -142,15 +142,36 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
 
+  // Optional strict allowlist CORS for split frontend/backend deployments (e.g. Vercel -> Cloud Run)
+  const allowedOrigins = new Set(
+    (process.env.ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((item) => item.trim().replace(/\/+$/, ''))
+      .filter(Boolean)
+  );
+
   // Security headers (never set X-Frame-Options to keep iframe preview functional)
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     res.setHeader(
       'Permissions-Policy',
       'camera=(self), microphone=(self), display-capture=(self), geolocation=()'
     );
-    next();
+
+    const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.replace(/\/+$/, '') : '';
+    if (reqOrigin && allowedOrigins.has(reqOrigin)) {
+      res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      res.setHeader('Access-Control-Max-Age', '86400');
+      if (req.method === 'OPTIONS') {
+        return res.status(204).end();
+      }
+    }
+    return next();
   });
 
   // Strictly block direct HTTP access to private files, SQL migrations, and hidden dotfiles (dev & prod)

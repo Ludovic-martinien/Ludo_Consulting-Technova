@@ -1,9 +1,56 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type User,
+  type UserCredential,
+} from 'firebase/auth';
+import {
+  buildEmptyRedirectResultError,
+  buildMissingConfigError,
+  buildSessionSyncError,
+  canTriggerAutoRedirectFallback,
+  classifyFirebaseAuthError,
+  clearPendingRedirect,
+  getDefaultDashboardPath,
+  logAuthError,
+  markPendingRedirect,
+  readNextPathFromLocation,
+  readPendingRedirect,
+  sanitizeReturnPath,
+  type AuthDiagnosticError,
+} from '../lib/authErrors';
+import { detectPwaEnvironment } from '../lib/pwa/platform';
 import { clearUserSensitiveCachesOnLogout } from '../lib/pwa/version';
-import { auth, googleAuthProvider } from '../lib/firebase';
+import {
+  auth,
+  firebaseConfigStatus,
+  googleAuthProvider,
+  resolveApiUrl,
+} from '../lib/firebase';
 import { copy } from '../lib/i18n';
 import type { CartItem, Lang, Product, Profile, SiteSettings } from '../types/platform';
+
+export interface GoogleSignInOptions {
+  mode?: 'auto' | 'popup' | 'redirect';
+  returnTo?: string;
+}
+
+interface ProfileSyncResult {
+  profile: Profile | null;
+  error: AuthDiagnosticError | null;
+}
 
 interface ToastState {
   id: number;
@@ -20,7 +67,12 @@ interface AppContextValue {
   firebaseUser: User | null;
   profile: Profile | null;
   authLoading: boolean;
-  signInWithGoogle: () => Promise<Profile | null>;
+  authBusy: boolean;
+  authRedirecting: boolean;
+  authError: AuthDiagnosticError | null;
+  clearAuthError: () => void;
+  signInWithGoogle: (options?: GoogleSignInOptions) => Promise<Profile | null>;
+  retryProfileSync: () => Promise<Profile | null>;
   signOutUser: () => Promise<void>;
   refreshProfile: () => Promise<Profile | null>;
   apiFetch: <T = unknown>(url: string, init?: RequestInit & { requireAuth?: boolean }) => Promise<T>;
@@ -90,10 +142,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const [authBusy, setAuthBusy] = useState<boolean>(false);
+  const [authRedirecting, setAuthRedirecting] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<AuthDiagnosticError | null>(null);
   const [settings, setSettings] = useState<SiteSettings | null>(DEFAULT_SETTINGS);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [cartOpen, setCartOpen] = useState<boolean>(false);
   const [toast, setToast] = useState<ToastState | null>(null);
+
+  const signInInFlightRef = useRef<boolean>(false);
+  const redirectPromiseRef = useRef<Promise<UserCredential | null> | null>(null);
+  const redirectHandledRef = useRef<boolean>(false);
+  const profileSyncInFlightRef = useRef<{ uid: string; promise: Promise<ProfileSyncResult> } | null>(
+    null
+  );
+  const langRef = useRef<Lang>(lang);
+  useEffect(() => {
+    langRef.current = lang;
+  }, [lang]);
+
+  const clearAuthError = useCallback(() => setAuthError(null), []);
 
   const showToast = useCallback((message: string, tone: 'info' | 'success' | 'error' = 'info') => {
     const id = Date.now();
@@ -203,7 +271,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         );
       }
 
-      const res = await fetch(url, {
+      const res = await fetch(resolveApiUrl(url), {
         ...init,
         headers,
       });
@@ -224,41 +292,192 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [lang]
   );
 
-  const syncProfile = useCallback(async (user: User | null): Promise<Profile | null> => {
-    if (!user) {
-      setProfile(null);
-      return null;
-    }
-    try {
-      const token = await user.getIdToken();
-      const res = await fetch('/api/me', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) {
+  const syncProfileDetailed = useCallback(
+    async (user: User | null, opts?: { forceTokenRefresh?: boolean }): Promise<ProfileSyncResult> => {
+      if (!user) {
         setProfile(null);
-        return null;
+        return { profile: null, error: null };
       }
-      const data = (await res.json()) as Profile;
-      setProfile(data);
-      return data;
-    } catch {
-      setProfile(null);
-      return null;
-    }
-  }, []);
+
+      const activeSync = profileSyncInFlightRef.current;
+      if (activeSync && activeSync.uid === user.uid && !opts?.forceTokenRefresh) {
+        return activeSync.promise;
+      }
+
+      const promise = (async (): Promise<ProfileSyncResult> => {
+        try {
+          const token = await user.getIdToken(Boolean(opts?.forceTokenRefresh));
+          const res = await fetch(resolveApiUrl('/api/me'), {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (!res.ok) {
+            let serverMsg: string | undefined;
+            try {
+              const ct = res.headers.get('content-type') || '';
+              if (ct.includes('application/json')) {
+                const payload = (await res.json()) as { error?: unknown };
+                if (typeof payload.error === 'string' && payload.error.trim()) {
+                  serverMsg = payload.error.trim();
+                }
+              }
+            } catch {
+              // ignore non-JSON error body
+            }
+            const mapped = buildSessionSyncError(res.status, langRef.current, serverMsg);
+            logAuthError('profile-sync', { status: res.status, serverMsg }, mapped);
+            setProfile(null);
+            return { profile: null, error: mapped };
+          }
+          const data = (await res.json()) as Profile;
+          setProfile(data);
+          setAuthError(null);
+          return { profile: data, error: null };
+        } catch (err) {
+          const mapped = buildSessionSyncError(null, langRef.current);
+          logAuthError('profile-sync-network', err, mapped);
+          setProfile(null);
+          return { profile: null, error: mapped };
+        } finally {
+          if (profileSyncInFlightRef.current?.uid === user.uid) {
+            profileSyncInFlightRef.current = null;
+          }
+        }
+      })();
+
+      profileSyncInFlightRef.current = { uid: user.uid, promise };
+      return promise;
+    },
+    []
+  );
+
+  const syncProfile = useCallback(
+    async (user: User | null): Promise<Profile | null> => {
+      const result = await syncProfileDetailed(user);
+      if (user && result.error) {
+        setAuthError(result.error);
+      }
+      return result.profile;
+    },
+    [syncProfileDetailed]
+  );
 
   useEffect(() => {
+    let active = true;
+    let initialAuthEventReceived = false;
+    let redirectCheckDone = redirectHandledRef.current;
+
+    const finalizeInitialLoading = () => {
+      if (active && initialAuthEventReceived && redirectCheckDone) {
+        setAuthLoading(false);
+      }
+    };
+
     const unsub = onAuthStateChanged(auth, async (user) => {
+      if (!active) return;
       setFirebaseUser(user);
-      await syncProfile(user);
-      setAuthLoading(false);
+      if (user) {
+        const res = await syncProfileDetailed(user);
+        if (!active) return;
+        if (res.error) {
+          setAuthError(res.error);
+        } else {
+          setAuthError(null);
+        }
+      } else {
+        setProfile(null);
+      }
+      initialAuthEventReceived = true;
+      finalizeInitialLoading();
     });
-    return () => unsub();
-  }, [syncProfile]);
+
+    if (!redirectHandledRef.current) {
+      const pending = readPendingRedirect();
+      if (pending) {
+        setAuthBusy(true);
+      }
+      if (!redirectPromiseRef.current) {
+        redirectPromiseRef.current = getRedirectResult(auth);
+      }
+
+      void redirectPromiseRef.current
+        .then(async (cred) => {
+          if (!active || redirectHandledRef.current) return;
+          redirectHandledRef.current = true;
+          if (cred?.user) {
+            clearPendingRedirect();
+            setFirebaseUser(cred.user);
+            const res = await syncProfileDetailed(cred.user);
+            if (!active) return;
+            if (res.profile) {
+              setAuthError(null);
+              const name = res.profile.fullName || cred.user.displayName || cred.user.email || '';
+              showToast(
+                langRef.current === 'fr' ? `Bienvenue, ${name}.` : `Welcome, ${name}.`,
+                'success'
+              );
+              const target =
+                pending?.returnTo && pending.returnTo !== '/espace'
+                  ? sanitizeReturnPath(pending.returnTo, getDefaultDashboardPath(res.profile.role))
+                  : getDefaultDashboardPath(res.profile.role);
+              if (normalizePath(window.location.pathname) === '/auth') {
+                navigate(target, { replace: true });
+              }
+            } else if (res.error) {
+              setAuthError(res.error);
+              showToast(res.error.message, 'error');
+            }
+          } else if (pending) {
+            clearPendingRedirect();
+            // Some browsers resolve onAuthStateChanged slightly before getRedirectResult returns null
+            const existingUser = auth.currentUser;
+            if (existingUser) {
+              const res = await syncProfileDetailed(existingUser);
+              if (!active) return;
+              if (res.profile && normalizePath(window.location.pathname) === '/auth') {
+                const target =
+                  pending.returnTo && pending.returnTo !== '/espace'
+                    ? sanitizeReturnPath(pending.returnTo, getDefaultDashboardPath(res.profile.role))
+                    : getDefaultDashboardPath(res.profile.role);
+                navigate(target, { replace: true });
+              }
+            } else {
+              const emptyErr = buildEmptyRedirectResultError(langRef.current);
+              logAuthError('redirect-callback-empty', null, emptyErr);
+              setAuthError(emptyErr);
+              showToast(emptyErr.message, 'error');
+            }
+          }
+        })
+        .catch((err) => {
+          if (!active || redirectHandledRef.current) return;
+          redirectHandledRef.current = true;
+          clearPendingRedirect();
+          const mapped = classifyFirebaseAuthError(err, langRef.current, 'redirect-callback');
+          logAuthError('redirect-callback', err, mapped);
+          if (!mapped.isSilentCancel) {
+            setAuthError(mapped);
+            showToast(mapped.message, 'error');
+          }
+        })
+        .finally(() => {
+          if (!active) return;
+          if (pending) {
+            setAuthBusy(false);
+          }
+          redirectCheckDone = true;
+          finalizeInitialLoading();
+        });
+    }
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [navigate, showToast, syncProfileDetailed]);
 
   const refreshSettings = useCallback(async () => {
     try {
-      const res = await fetch('/api/public/settings');
+      const res = await fetch(resolveApiUrl('/api/public/settings'));
       if (res.ok) {
         const data = (await res.json()) as SiteSettings;
         setSettings(data);
@@ -272,33 +491,173 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     void refreshSettings();
   }, [refreshSettings]);
 
-  const signInWithGoogle = useCallback(async (): Promise<Profile | null> => {
-    try {
-      const cred = await signInWithPopup(auth, googleAuthProvider);
-      setFirebaseUser(cred.user);
-      const prof = await syncProfile(cred.user);
-      showToast(
-        lang === 'fr'
-          ? `Bienvenue, ${prof?.fullName || cred.user.displayName || cred.user.email}.`
-          : `Welcome, ${prof?.fullName || cred.user.displayName || cred.user.email}.`,
-        'success'
-      );
-      return prof;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Connexion annulée ou impossible.';
-      if (!msg.includes('popup-closed-by-user')) {
-        showToast(
-          lang === 'fr'
-            ? 'Impossible de finaliser la connexion Google. Autorisez la fenêtre contextuelle et réessayez.'
-            : 'Unable to complete Google sign-in. Allow popups and try again.',
-          'error'
+  const signInWithGoogle = useCallback(
+    async (options?: GoogleSignInOptions): Promise<Profile | null> => {
+      if (signInInFlightRef.current) {
+        return null;
+      }
+
+      const mode = options?.mode ?? 'auto';
+      const currentLang = langRef.current;
+
+      // Synchronous pre-checks BEFORE any await (preserves browser user-gesture activation!)
+      if (!firebaseConfigStatus.isValid) {
+        const missingErr = buildMissingConfigError(firebaseConfigStatus.missingKeys, currentLang);
+        logAuthError('config', firebaseConfigStatus, missingErr);
+        setAuthError(missingErr);
+        showToast(missingErr.message, 'error');
+        return null;
+      }
+
+      const envInfo = detectPwaEnvironment();
+      if (envInfo.isInAppWebView) {
+        const webviewErr = classifyFirebaseAuthError(
+          { code: 'webview/blocked' },
+          currentLang,
+          'popup'
         );
+        logAuthError('webview', { browser: envInfo.browserLabel }, webviewErr);
+        setAuthError(webviewErr);
+        showToast(webviewErr.message, 'error');
+        return null;
+      }
+
+      // Compute safe post-login return path synchronously
+      const nextFromUrl = readNextPathFromLocation();
+      const rawReturnTo =
+        options?.returnTo ||
+        nextFromUrl ||
+        (normalizePath(window.location.pathname) !== '/auth'
+          ? window.location.pathname + window.location.search
+          : '/espace');
+      const safeReturnTo = sanitizeReturnPath(rawReturnTo, '/espace');
+
+      // Guard against creating a duplicate session when already authenticated
+      if (auth.currentUser && profile) {
+        setAuthError(null);
+        return profile;
+      }
+
+      signInInFlightRef.current = true;
+      setAuthBusy(true);
+      setAuthError(null);
+
+      try {
+        // Explicit redirect mode requested by user
+        if (mode === 'redirect') {
+          setAuthRedirecting(true);
+          markPendingRedirect(safeReturnTo, 'manual-redirect');
+          await signInWithRedirect(auth, googleAuthProvider);
+          return null;
+        }
+
+        // Default: trigger signInWithPopup as the VERY FIRST await inside the click gesture
+        const cred = await signInWithPopup(auth, googleAuthProvider);
+        setFirebaseUser(cred.user);
+        const res = await syncProfileDetailed(cred.user);
+
+        if (!res.profile) {
+          if (res.error) {
+            setAuthError(res.error);
+            showToast(res.error.message, 'error');
+          }
+          return null;
+        }
+
+        setAuthError(null);
+        const displayName =
+          res.profile.fullName || cred.user.displayName || cred.user.email || '';
+        showToast(
+          currentLang === 'fr' ? `Bienvenue, ${displayName}.` : `Welcome, ${displayName}.`,
+          'success'
+        );
+        return res.profile;
+      } catch (err) {
+        const stage = mode === 'redirect' ? 'redirect-start' : 'popup';
+        const mapped = classifyFirebaseAuthError(err, currentLang, stage);
+        logAuthError(stage, err, mapped);
+
+        // Automatic fallback to signInWithRedirect ONLY when popup is genuinely blocked/unsupported
+        // and the loop-protection cooldown allows it (never on unauthorized-domain or config errors).
+        if (
+          mode === 'auto' &&
+          mapped.shouldFallbackToRedirect &&
+          canTriggerAutoRedirectFallback()
+        ) {
+          try {
+            setAuthRedirecting(true);
+            showToast(
+              currentLang === 'fr'
+                ? 'Fenêtre contextuelle bloquée : redirection vers Google en cours…'
+                : 'Popup blocked: redirecting to Google sign-in…',
+              'info'
+            );
+            markPendingRedirect(safeReturnTo, 'auto-fallback');
+            await signInWithRedirect(auth, googleAuthProvider);
+            return null;
+          } catch (redirectErr) {
+            clearPendingRedirect();
+            setAuthRedirecting(false);
+            const redirectMapped = classifyFirebaseAuthError(
+              redirectErr,
+              currentLang,
+              'redirect-start'
+            );
+            logAuthError('redirect-fallback-start', redirectErr, redirectMapped);
+            setAuthError(redirectMapped);
+            showToast(redirectMapped.message, 'error');
+            return null;
+          }
+        }
+
+        if (mode === 'redirect') {
+          clearPendingRedirect();
+          setAuthRedirecting(false);
+        }
+
+        if (!mapped.isSilentCancel) {
+          setAuthError(mapped);
+          showToast(mapped.message, 'error');
+        }
+        return null;
+      } finally {
+        signInInFlightRef.current = false;
+        setAuthBusy(false);
+      }
+    },
+    [profile, showToast, syncProfileDetailed]
+  );
+
+  const retryProfileSync = useCallback(async (): Promise<Profile | null> => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) return null;
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const res = await syncProfileDetailed(currentUser, { forceTokenRefresh: true });
+      if (res.profile) {
+        const displayName =
+          res.profile.fullName || currentUser.displayName || currentUser.email || '';
+        showToast(
+          langRef.current === 'fr' ? `Bienvenue, ${displayName}.` : `Welcome, ${displayName}.`,
+          'success'
+        );
+        return res.profile;
+      }
+      if (res.error) {
+        setAuthError(res.error);
+        showToast(res.error.message, 'error');
       }
       return null;
+    } finally {
+      setAuthBusy(false);
     }
-  }, [lang, showToast, syncProfile]);
+  }, [showToast, syncProfileDetailed]);
 
   const signOutUser = useCallback(async () => {
+    clearPendingRedirect();
+    setAuthError(null);
+    setAuthRedirecting(false);
     await signOut(auth);
     await clearUserSensitiveCachesOnLogout();
     setFirebaseUser(null);
@@ -370,7 +729,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     firebaseUser,
     profile,
     authLoading,
+    authBusy,
+    authRedirecting,
+    authError,
+    clearAuthError,
     signInWithGoogle,
+    retryProfileSync,
     signOutUser,
     refreshProfile,
     apiFetch,
