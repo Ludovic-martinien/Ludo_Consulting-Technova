@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Menu, ShoppingBag, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { BrandMark } from './BrandMark';
+import { PWAInstallButton } from './pwa/PWAInstallButton';
 
 export function Header() {
   const { path, navigate, t, profile, settings, cartCount, setCartOpen, lang, setLang } = useApp();
@@ -83,6 +84,10 @@ export function Header() {
             </button>
           )}
 
+          <div className="hidden lg:block shrink-0">
+            <PWAInstallButton variant="header" />
+          </div>
+
           <a
             href={primaryActionTarget}
             onClick={(e) => {
@@ -141,24 +146,27 @@ export function Header() {
             </a>
           )}
 
-          <div className="pt-3 mt-3 border-t border-slate-200 flex items-center justify-between gap-3">
-            <a
-              href={primaryActionTarget}
-              onClick={(e) => {
-                e.preventDefault();
-                handleNav(primaryActionTarget);
-              }}
-              className="flex-1 inline-flex items-center justify-center h-11 px-4 text-sm font-medium text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors"
-            >
-              {profile ? t.mySpace : t.signIn}
-            </a>
-            <button
-              type="button"
-              onClick={() => setLang(lang === 'fr' ? 'en' : 'fr')}
-              className="h-11 px-3.5 text-xs font-mono font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
-            >
-              {lang === 'fr' ? 'EN' : 'FR'}
-            </button>
+          <div className="pt-3 mt-3 border-t border-slate-200 space-y-2.5">
+            <PWAInstallButton variant="mobile" onActionComplete={() => setMobileOpen(false)} />
+            <div className="flex items-center justify-between gap-3">
+              <a
+                href={primaryActionTarget}
+                onClick={(e) => {
+                  e.preventDefault();
+                  handleNav(primaryActionTarget);
+                }}
+                className="flex-1 inline-flex items-center justify-center h-11 px-4 text-sm font-medium text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors"
+              >
+                {profile ? t.mySpace : t.signIn}
+              </a>
+              <button
+                type="button"
+                onClick={() => setLang(lang === 'fr' ? 'en' : 'fr')}
+                className="h-11 px-3.5 text-xs font-mono font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                {lang === 'fr' ? 'EN' : 'FR'}
+              </button>
+            </div>
           </div>
         </div>
       )}

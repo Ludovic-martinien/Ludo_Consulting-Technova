@@ -1,10 +1,12 @@
 import React from 'react';
 import { X } from 'lucide-react';
 import { AppProvider, useApp } from './context/AppContext';
+import { PwaProvider } from './context/PwaContext';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { CartDrawer } from './components/CartDrawer';
 import { LudoClientAssistantWidget } from './components/LudoClientAssistantWidget';
+import { PwaGlobalOverlays } from './components/pwa/PwaGlobalOverlays';
 import { HomePage } from './pages/HomePage';
 import { AcademyPage } from './pages/AcademyPage';
 import { CourseDetailPage } from './pages/CourseDetailPage';
@@ -23,6 +25,7 @@ import { OrderPaymentPage } from './pages/OrderPaymentPage';
 import { LiveCoursesPage } from './pages/LiveCoursesPage';
 import { LiveTeacherDashboardPage } from './pages/LiveTeacherDashboardPage';
 import { LiveRoomPage } from './pages/LiveRoomPage';
+import { InstallAppPage } from './pages/InstallAppPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 
 class AppErrorBoundary extends React.Component<
@@ -103,6 +106,7 @@ function RouterShell() {
     return (
       <>
         <AdminDashboardPage />
+        <PwaGlobalOverlays />
         <ToastBanner />
       </>
     );
@@ -113,6 +117,7 @@ function RouterShell() {
     return (
       <>
         <LiveRoomPage sessionCode={code} />
+        <PwaGlobalOverlays />
         <ToastBanner />
       </>
     );
@@ -161,6 +166,8 @@ function RouterShell() {
   } else if (path.startsWith('/paiement/')) {
     const ref = decodeURIComponent(path.slice('/paiement/'.length));
     page = <OrderPaymentPage reference={ref} />;
+  } else if (path === '/installer') {
+    page = <InstallAppPage />;
   } else {
     page = <NotFoundPage />;
   }
@@ -175,6 +182,7 @@ function RouterShell() {
         <Footer />
         <CartDrawer />
         <LudoClientAssistantWidget />
+        <PwaGlobalOverlays />
         <ToastBanner />
       </div>
     </div>
@@ -185,7 +193,9 @@ export default function App() {
   return (
     <AppErrorBoundary>
       <AppProvider>
-        <RouterShell />
+        <PwaProvider>
+          <RouterShell />
+        </PwaProvider>
       </AppProvider>
     </AppErrorBoundary>
   );

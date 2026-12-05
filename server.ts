@@ -254,6 +254,75 @@ async function startServer() {
   });
 
   // =========================================================================
+  // PWA CACHE-CONTROL HEADERS & CENTRALIZED VERSION ENDPOINT
+  // =========================================================================
+  app.use((req, res, next) => {
+    const p = req.path;
+    if (p === '/sw.js' || p === '/dev-sw.js' || p === '/registerSW.js') {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Service-Worker-Allowed', '/');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+    } else if (p === '/version.json' || p === '/api/app-version') {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    } else if (p === '/manifest.webmanifest') {
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    }
+    return next();
+  });
+
+  app.get('/manifest.json', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+    return res.redirect(302, '/manifest.webmanifest');
+  });
+
+  app.get('/api/app-version', (_req, res) => {
+    const candidates = IS_PROD
+      ? [path.resolve(__dirname, 'dist/version.json'), path.resolve(__dirname, 'public/version.json')]
+      : [path.resolve(__dirname, 'public/version.json'), path.resolve(__dirname, 'dist/version.json')];
+
+    for (const filePath of candidates) {
+      try {
+        if (fs.existsSync(filePath)) {
+          const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as Record<string, unknown>;
+          return res.json({
+            ...parsed,
+            serverTime: new Date().toISOString(),
+          });
+        }
+      } catch {
+        // try next candidate
+      }
+    }
+
+    const pkgVersion = (() => {
+      try {
+        const pkg = JSON.parse(
+          fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8')
+        ) as { version?: string };
+        return pkg.version || '1.0.0';
+      } catch {
+        return '1.0.0';
+      }
+    })();
+
+    const commitSha = (process.env.VERCEL_GIT_COMMIT_SHA || 'local').slice(0, 8);
+    return res.json({
+      name: 'Ludo_Consulting-Academy',
+      shortName: 'Ludo Academy',
+      version: pkgVersion,
+      buildId: `${pkgVersion}-${commitSha}`,
+      commitSha,
+      publishedAt: new Date().toISOString(),
+      environment: process.env.VERCEL_ENV || (IS_PROD ? 'production' : 'development'),
+      releaseNotes: 'Version active synchronisée avec le serveur.',
+      serverTime: new Date().toISOString(),
+    });
+  });
+
+  // =========================================================================
   // PUBLIC API ROUTES
   // =========================================================================
   app.get('/api/public/settings', async (_req, res) => {
@@ -2480,8 +2549,26 @@ export class ErrorOverlay extends (typeof HTMLElement !== 'undefined' ? HTMLElem
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir, { index: false }));
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders(res, filePath) {
+          const rel = path.relative(distDir, filePath).replace(/\\/g, '/');
+          if (rel === 'sw.js' || rel === 'registerSW.js' || rel === 'version.json') {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          } else if (rel === 'manifest.webmanifest') {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+          } else if (rel === 'index.html') {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+          } else if (rel.startsWith('assets/') || /^workbox-.*\.js$/.test(rel)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
     app.get('/{*splat}', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

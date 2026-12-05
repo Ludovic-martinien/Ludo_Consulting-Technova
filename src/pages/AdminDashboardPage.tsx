@@ -59,6 +59,7 @@ import { AdminAnalyticsCenter } from '../components/admin/AdminAnalyticsCenter';
 import { AdminAiAssistantPanel } from '../components/admin/AdminAiAssistantPanel';
 import { AdminAiManagerPanel } from '../components/admin/AdminAiManagerPanel';
 import { AdminLiveClassPanel } from '../components/admin/AdminLiveClassPanel';
+import { PwaVersionSettingsCard } from '../components/pwa/PwaVersionSettingsCard';
 import { AdminTransactionsPanel } from '../components/admin/AdminTransactionsPanel';
 import {
   AdminBeneficiariesPanel,
@@ -238,7 +239,7 @@ export function AdminDashboardPage() {
 
   // Sub-tabs inside consolidated sections
   const [servicesSubTab, setServicesSubTab] = useState<'catalog' | 'quotes'>('catalog');
-  const [settingsSubTab, setSettingsSubTab] = useState<'site' | 'messages' | 'testimonials'>('site');
+  const [settingsSubTab, setSettingsSubTab] = useState<'site' | 'messages' | 'testimonials' | 'pwa'>('site');
 
   // Data stores (100% real PostgreSQL records)
   const [analytics, setAnalytics] = useState<AdminAnalyticsResponse | null>(null);
@@ -3060,7 +3061,25 @@ export function AdminDashboardPage() {
                             <MessageSquareQuote className="w-3.5 h-3.5" />
                             Témoignages ({testimonials.length})
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => setSettingsSubTab('pwa')}
+                            className={`inline-flex items-center gap-2 h-9 px-4 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                              settingsSubTab === 'pwa'
+                                ? 'bg-[#0B1537] text-white'
+                                : 'text-[#64748B] hover:text-[#0B1537]'
+                            }`}
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            Application &amp; Version
+                          </button>
                         </div>
+
+                        {settingsSubTab === 'pwa' && (
+                          <div className="max-w-4xl">
+                            <PwaVersionSettingsCard variant="admin" />
+                          </div>
+                        )}
 
                         {settingsSubTab === 'site' && settingsForm && (
                           <form onSubmit={handleSaveSettings} className="space-y-5 max-w-4xl">

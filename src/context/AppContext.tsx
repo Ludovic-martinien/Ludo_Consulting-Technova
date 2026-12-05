@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { clearUserSensitiveCachesOnLogout } from '../lib/pwa/version';
 import { auth, googleAuthProvider } from '../lib/firebase';
 import { copy } from '../lib/i18n';
 import type { CartItem, Lang, Product, Profile, SiteSettings } from '../types/platform';
@@ -299,6 +300,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const signOutUser = useCallback(async () => {
     await signOut(auth);
+    await clearUserSensitiveCachesOnLogout();
     setFirebaseUser(null);
     setProfile(null);
     showToast(lang === 'fr' ? 'Vous êtes déconnecté(e).' : 'You have been signed out.', 'info');

@@ -2,14 +2,57 @@
 <html lang="fr">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Ludo_Consulting_Technolova — Formation IA, Solutions Digitales &amp; Boutique</title>
     <meta
       name="description"
       content="Formations en Vibe Coding et intelligence artificielle, développement web et mobile, cybersécurité et produits numériques au Gabon et en Afrique francophone."
     />
-    <meta name="keywords" content="Ludo Consulting Technolova, formation IA Gabon, Vibe Coding Afrique francophone, développement web Libreville, produits numériques FCFA, automatisation IA" />
-    <meta name="theme-color" content="#0B132B" />
+    <meta name="keywords" content="Ludo Consulting Technolova, Ludo Academy, formation IA Gabon, Vibe Coding Afrique francophone, développement web Libreville, produits numériques FCFA, automatisation IA" />
+
+    <!-- PWA & Multi-Platform App Metadata -->
+    <meta name="theme-color" content="#0B1537" />
+    <meta name="application-name" content="Ludo Academy" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Ludo Academy" />
+    <meta name="msapplication-TileColor" content="#0B1537" />
+    <meta name="format-detection" content="telephone=no" />
+
+    <!-- Official Icons (derived from LUDO_CONSULTING brand emblem) -->
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+    <link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+
+    <!-- iOS Splash Screens -->
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/apple-splash-750x1334.png"
+      media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/apple-splash-1170x2532.png"
+      media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/apple-splash-1290x2796.png"
+      media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/apple-splash-1536x2048.png"
+      media="(device-width: 768px) and (device-height: 1024px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="/splash/apple-splash-2048x2732.png"
+      media="(device-width: 1024px) and (device-height: 1366px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)"
+    />
 
     <!-- Open Graph -->
     <meta property="og:type" content="website" />
@@ -21,6 +64,7 @@
       property="og:description"
       content="Ludo Academy (Vibe Coding & IA), Ludo Digital Solutions (services numériques sur mesure) et Ludo Digital Market (modèles & guides en FCFA)."
     />
+    <meta property="og:image" content="/icon-512.png" />
 
     <!-- Twitter / X -->
     <meta name="twitter:card" content="summary_large_image" />
@@ -34,7 +78,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..600&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
       rel="stylesheet"
     />
 
@@ -44,7 +88,9 @@
         "@context": "https://schema.org",
         "@type": "Organization",
         "name": "Ludo_Consulting_Technolova",
+        "alternateName": "Ludo_Consulting-Academy",
         "slogan": "Innover - Développer - Réussir",
+        "logo": "/icon-512.png",
         "description": "Entreprise numérique spécialisée dans la formation en intelligence artificielle et Vibe Coding, le développement web et mobile, la cybersécurité et les produits numériques au Gabon et en Afrique francophone.",
         "areaServed": [
           { "@type": "Country", "name": "Gabon" },

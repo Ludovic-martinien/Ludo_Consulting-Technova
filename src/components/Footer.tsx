@@ -183,6 +183,7 @@ export function Footer() {
     { label: lang === 'fr' ? 'Boutique' : 'Shop', href: '/market' },
     { label: lang === 'fr' ? 'Contact' : 'Contact', href: '/contact' },
     { label: 'FAQ', href: '/faq' },
+    { label: lang === 'fr' ? 'Installer l’application' : 'Install app', href: '/installer' },
     { label: lang === 'fr' ? 'Assistance' : 'Support', href: '/contact#assistance' },
   ];
 

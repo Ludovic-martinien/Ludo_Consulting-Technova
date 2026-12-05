@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { LudoAcademyTutorPanel } from '../components/LudoAcademyTutorPanel';
+import { PwaVersionSettingsCard } from '../components/pwa/PwaVersionSettingsCard';
 import {
   enrollmentStatusLabel,
   formatDate,
@@ -874,6 +875,7 @@ export function ClientSpacePage() {
 
             {/* TAB: PROFILE */}
             {tab === 'profile' && (
+              <>
               <div className="max-w-xl bg-white border border-slate-200 rounded-xl p-7 space-y-6">
                 <h2 className="text-lg font-bold text-[#0B132B]">
                   {lang === 'fr' ? 'Mon profil personnel' : 'Personal profile'}
@@ -935,6 +937,10 @@ export function ClientSpacePage() {
                   </div>
                 </form>
               </div>
+              <div className="max-w-4xl mt-6">
+                <PwaVersionSettingsCard />
+              </div>
+              </>
             )}
           </>
         )}

@@ -1,0 +1,10 @@
+{
+  "name": "Ludo_Consulting-Academy",
+  "shortName": "Ludo Academy",
+  "version": "1.0.0",
+  "buildId": "1.0.0-dev",
+  "commitSha": "local",
+  "publishedAt": "2026-12-05T16:30:00.000Z",
+  "environment": "development",
+  "releaseNotes": "Version PWA initiale : installation multi-plateforme, mises à jour automatiques et différées, mode hors ligne sécurisé."
+}
