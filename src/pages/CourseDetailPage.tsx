@@ -70,11 +70,11 @@ export function CourseDetailPage({ slug }: { slug: string }) {
       });
       showToast(
         lang === 'fr'
-          ? `Inscription ${res.enrollment.enrollmentNumber} enregistrée (En attente de paiement · réf. ${res.payment.transactionReference}).`
-          : `Enrollment ${res.enrollment.enrollmentNumber} submitted (Pending manual payment · ref. ${res.payment.transactionReference}).`,
+          ? `Inscription ${res.enrollment.enrollmentNumber} enregistrée. Poursuivez votre règlement (réf. ${res.payment.transactionReference}).`
+          : `Enrollment ${res.enrollment.enrollmentNumber} submitted. Complete payment (ref. ${res.payment.transactionReference}).`,
         'success'
       );
-      navigate('/espace');
+      navigate(`/commande/${encodeURIComponent(res.payment.transactionReference)}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Impossible de finaliser l’inscription.', 'error');
     } finally {

@@ -76,6 +76,11 @@ export function AdminBeneficiariesPanel({
   const [newKind, setNewKind] = useState<'personal_provisional' | 'merchant_official'>('personal_provisional');
   const [newName, setNewName] = useState('');
   const [newNumber, setNewNumber] = useState('');
+  const [newBankName, setNewBankName] = useState('');
+  const [newAccountNumber, setNewAccountNumber] = useState('');
+  const [newIban, setNewIban] = useState('');
+  const [newSwiftBic, setNewSwiftBic] = useState('');
+  const [newBranchName, setNewBranchName] = useState('');
   const [newInstructions, setNewInstructions] = useState('');
 
   const patchDraft = (id: number, patch: Partial<PaymentBeneficiary> & { note?: string }) => {
@@ -101,6 +106,11 @@ export function AdminBeneficiariesPanel({
           operatorName,
           beneficiaryName: d.beneficiaryName ?? item.beneficiaryName,
           receptionNumber: d.receptionNumber ?? item.receptionNumber,
+          bankName: d.bankName ?? item.bankName ?? '',
+          accountNumber: d.accountNumber ?? item.accountNumber ?? '',
+          iban: d.iban ?? item.iban ?? '',
+          swiftBic: d.swiftBic ?? item.swiftBic ?? '',
+          branchName: d.branchName ?? item.branchName ?? '',
           instructions: d.instructions ?? item.instructions,
           isActive: extra?.isActive ?? d.isActive ?? item.isActive,
           accountKind: d.accountKind ?? item.accountKind,
@@ -136,15 +146,25 @@ export function AdminBeneficiariesPanel({
           operatorVerified: false,
           accountKind: newKind,
           beneficiaryName: newName,
-          receptionNumber: newNumber,
+          receptionNumber: newNumber || newAccountNumber || newIban,
+          bankName: newMethod === 'bank_transfer' ? newBankName || newOperator : '',
+          accountNumber: newMethod === 'bank_transfer' ? newAccountNumber : '',
+          iban: newMethod === 'bank_transfer' ? newIban : '',
+          swiftBic: newMethod === 'bank_transfer' ? newSwiftBic : '',
+          branchName: newMethod === 'bank_transfer' ? newBranchName : '',
           instructions: newInstructions,
-          isActive: Boolean(newNumber.trim()),
+          isActive: Boolean(newNumber.trim() || newAccountNumber.trim() || newIban.trim()),
           note: 'Ajout manuel administrateur',
         }),
       });
       setShowNew(false);
       setNewName('');
       setNewNumber('');
+      setNewBankName('');
+      setNewAccountNumber('');
+      setNewIban('');
+      setNewSwiftBic('');
+      setNewBranchName('');
       setNewInstructions('');
       showToast('Nouveau moyen de paiement ajouté.', 'success');
       await onRefresh();
@@ -257,6 +277,60 @@ export function AdminBeneficiariesPanel({
               />
             </div>
           </div>
+          {newMethod === 'bank_transfer' && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs pt-2 border-t border-slate-100">
+              <div>
+                <label className="block font-semibold mb-1">Nom de la banque</label>
+                <input
+                  type="text"
+                  value={newBankName}
+                  onChange={(e) => setNewBankName(e.target.value)}
+                  placeholder="Ex. BGFI Bank, UGB, Orabank..."
+                  className="w-full h-9 px-3 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Numéro de compte</label>
+                <input
+                  type="text"
+                  value={newAccountNumber}
+                  onChange={(e) => setNewAccountNumber(e.target.value)}
+                  placeholder="N° de compte / RIB"
+                  className="w-full h-9 px-3 font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">IBAN</label>
+                <input
+                  type="text"
+                  value={newIban}
+                  onChange={(e) => setNewIban(e.target.value)}
+                  placeholder="GA21 ..."
+                  className="w-full h-9 px-3 font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Code SWIFT / BIC</label>
+                <input
+                  type="text"
+                  value={newSwiftBic}
+                  onChange={(e) => setNewSwiftBic(e.target.value)}
+                  placeholder="Ex. BGFIGALI"
+                  className="w-full h-9 px-3 font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block font-semibold mb-1">Agence / Guichet</label>
+                <input
+                  type="text"
+                  value={newBranchName}
+                  onChange={(e) => setNewBranchName(e.target.value)}
+                  placeholder="Ex. Agence Centrale, Libreville"
+                  className="w-full h-9 px-3 border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+          )}
           <div className="text-xs">
             <label className="block font-semibold mb-1">Instructions affichées au client</label>
             <textarea
@@ -444,6 +518,69 @@ export function AdminBeneficiariesPanel({
                   </select>
                 </div>
               </div>
+
+              {item.methodType === 'bank_transfer' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-3 border-t border-slate-100">
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">
+                      Nom de la banque
+                    </label>
+                    <input
+                      type="text"
+                      value={d.bankName ?? item.bankName ?? ''}
+                      onChange={(e) => patchDraft(item.id, { bankName: e.target.value })}
+                      placeholder="Ex. BGFI Bank, UGB..."
+                      className="w-full h-9 px-3 border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">
+                      Numéro de compte / RIB
+                    </label>
+                    <input
+                      type="text"
+                      value={d.accountNumber ?? item.accountNumber ?? ''}
+                      onChange={(e) => patchDraft(item.id, { accountNumber: e.target.value })}
+                      placeholder="Affiché avec bouton Copier"
+                      className="w-full h-9 px-3 font-mono border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">IBAN</label>
+                    <input
+                      type="text"
+                      value={d.iban ?? item.iban ?? ''}
+                      onChange={(e) => patchDraft(item.id, { iban: e.target.value })}
+                      placeholder="GA21 ..."
+                      className="w-full h-9 px-3 font-mono border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">
+                      Code SWIFT / BIC
+                    </label>
+                    <input
+                      type="text"
+                      value={d.swiftBic ?? item.swiftBic ?? ''}
+                      onChange={(e) => patchDraft(item.id, { swiftBic: e.target.value })}
+                      placeholder="Ex. BGFIGALI"
+                      className="w-full h-9 px-3 font-mono border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold text-slate-600 mb-1">
+                      Agence / Guichet
+                    </label>
+                    <input
+                      type="text"
+                      value={d.branchName ?? item.branchName ?? ''}
+                      onChange={(e) => patchDraft(item.id, { branchName: e.target.value })}
+                      placeholder="Ex. Agence Centrale, Libreville"
+                      className="w-full h-9 px-3 border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                </div>
+              )}
 
               <div className="text-xs">
                 <label className="block font-semibold text-slate-600 mb-1">

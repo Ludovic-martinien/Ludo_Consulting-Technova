@@ -1,7 +1,15 @@
 export type Lang = 'fr' | 'en';
 export type UserRole = 'admin' | 'instructor' | 'student' | 'customer';
 export type PaymentMethod = 'airtel_money' | 'moov_money' | 'bank_card' | 'bank_transfer' | 'other';
-export type PaymentStatus = 'pending' | 'processing' | 'paid' | 'failed' | 'cancelled' | 'refunded';
+export type PaymentStatus =
+  | 'pending'
+  | 'initiated'
+  | 'processing'
+  | 'paid'
+  | 'failed'
+  | 'expired'
+  | 'cancelled'
+  | 'refunded';
 export type EnrollmentStatus = 'pending' | 'active' | 'completed' | 'cancelled';
 
 export interface Profile {
@@ -182,17 +190,31 @@ export interface PaymentRecord {
   userId: number;
   orderId: number | null;
   enrollmentId: number | null;
+  beneficiaryId?: number | null;
+  beneficiaryLabel?: string | null;
   provider: string;
   transactionReference: string;
   clientProofReference: string | null;
   clientProofNote: string | null;
+  proofFileUrl?: string | null;
+  proofOriginalName?: string | null;
+  proofMimeType?: string | null;
+  proofSizeBytes?: number | null;
+  proofSubmittedAt?: string | null;
+  baseAmount?: number;
+  feeRateBps?: number;
+  serviceFeeAmount?: number;
   amount: number;
   currency: string;
   paymentMethod: PaymentMethod;
   paymentStatus: PaymentStatus;
+  verifiedByBankCheck?: boolean;
   adminNote: string | null;
+  initiatedAt?: string | null;
+  expiresAt?: string | null;
   paidAt: string | null;
   createdAt: string;
+  updatedAt?: string;
   userName?: string;
   userEmail?: string;
   userPhone?: string | null;
@@ -302,6 +324,11 @@ export interface PaymentBeneficiary {
   accountKind: 'personal_provisional' | 'merchant_official';
   beneficiaryName: string;
   receptionNumber: string;
+  bankName?: string | null;
+  accountNumber?: string | null;
+  iban?: string | null;
+  swiftBic?: string | null;
+  branchName?: string | null;
   isActive: boolean;
   instructions: string;
   apiProviderSlug?: string | null;
@@ -310,6 +337,116 @@ export interface PaymentBeneficiary {
   lastVerifiedBy: number | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CheckoutFeeBreakdown {
+  baseAmount: number;
+  feeRateBps: number;
+  feeRatePercent: number;
+  serviceFeeAmount: number;
+  totalAmount: number;
+  appliedRuleId: number | null;
+  appliedRuleLabel: string;
+  appliedScope: 'course' | 'product' | 'payment_method' | 'global' | 'none';
+}
+
+export interface CheckoutConfigResponse {
+  beneficiaries: PaymentBeneficiary[];
+  notices: {
+    manualPaymentNoticeFr: string;
+    manualPaymentNoticeEn: string;
+    airtelMoneyInstructions: string;
+    moovMoneyInstructions: string;
+    bankTransferInstructions: string;
+    contactPhone: string;
+    contactEmail: string;
+    whatsappNumber: string;
+    brandName: string;
+    address: string;
+  };
+  expiryHours: {
+    bank_transfer: number;
+    mobile_money: number;
+    bank_card: number;
+    other: number;
+  };
+}
+
+export interface PaymentTrackingTimelineItem {
+  key: string;
+  labelFr: string;
+  labelEn: string;
+  descriptionFr: string;
+  descriptionEn: string;
+  state: 'done' | 'current' | 'upcoming' | 'error' | 'expired';
+  timestamp: string | null;
+}
+
+export interface PaymentTrackingResponse {
+  payment: PaymentRecord;
+  kind: 'order' | 'enrollment' | 'other';
+  documentNumber: string;
+  orderValidated: boolean;
+  customer: {
+    fullName: string;
+    email: string;
+    phone: string;
+  };
+  beneficiary: PaymentBeneficiary | null;
+  availableBeneficiaries: PaymentBeneficiary[];
+  order: {
+    id: number;
+    orderNumber: string;
+    orderStatus: PaymentStatus;
+    notes: string;
+    baseAmount: number;
+    serviceFeeAmount: number;
+    feeRateBps: number;
+    totalAmount: number;
+    createdAt: string;
+    items: Array<{
+      id: number;
+      productId: number;
+      productTitle: string;
+      productTitleEn: string;
+      productSlug: string;
+      productCategory: string;
+      fileFormat: string;
+      imageUrl: string | null;
+      quantity: number;
+      unitPrice: number;
+      subtotal: number;
+    }>;
+  } | null;
+  enrollment: {
+    id: number;
+    enrollmentNumber: string;
+    enrollmentStatus: EnrollmentStatus;
+    paymentStatus: PaymentStatus;
+    baseAmount: number;
+    serviceFeeAmount: number;
+    feeRateBps: number;
+    amountDue: number;
+    createdAt: string;
+    course: {
+      id: number;
+      title: string;
+      titleEn: string;
+      slug: string;
+      category: string;
+      level: string;
+      duration: string;
+      coverImage: string | null;
+    } | null;
+    session: {
+      id: number;
+      title: string;
+      startDate: string | null;
+      scheduleNote: string | null;
+    } | null;
+  } | null;
+  timeline: PaymentTrackingTimelineItem[];
+  serverTime: string;
 }
 
 export interface BeneficiaryHistoryEntry {

@@ -293,6 +293,11 @@ export const paymentBeneficiaries = pgTable(
     accountKind: text('account_kind').notNull().default('personal_provisional'), // personal_provisional | merchant_official
     beneficiaryName: text('beneficiary_name').notNull().default('LUDO_CONSULTING (Titulaire à confirmer)'),
     receptionNumber: text('reception_number').notNull().default(''),
+    bankName: text('bank_name').default(''),
+    accountNumber: text('account_number').default(''),
+    iban: text('iban').default(''),
+    swiftBic: text('swift_bic').default(''),
+    branchName: text('branch_name').default(''),
     isActive: boolean('is_active').notNull().default(true),
     instructions: text('instructions').notNull().default(''),
     apiProviderSlug: text('api_provider_slug').default(''),
@@ -349,17 +354,23 @@ export const payments = pgTable(
     clientProofNote: text('client_proof_note').default(''),
     proofFileUrl: text('proof_file_url').default(''),
     proofHash: text('proof_hash').default(''),
+    proofOriginalName: text('proof_original_name').default(''),
+    proofMimeType: text('proof_mime_type').default(''),
+    proofSizeBytes: integer('proof_size_bytes'),
+    proofSubmittedAt: timestamp('proof_submitted_at'),
     baseAmount: integer('base_amount').notNull().default(0),
     feeRateBps: integer('fee_rate_bps').notNull().default(0), // 500 = 5.0%, 1000 = 10.0%
     serviceFeeAmount: integer('service_fee_amount').notNull().default(0),
     amount: integer('amount').notNull(), // total = baseAmount + serviceFeeAmount
     currency: text('currency').notNull().default('XAF'),
     paymentMethod: text('payment_method').notNull().default('airtel_money'), // airtel_money | moov_money | bank_card | bank_transfer | other
-    paymentStatus: text('payment_status').notNull().default('pending'), // pending | processing | paid | failed | cancelled | refunded
+    paymentStatus: text('payment_status').notNull().default('pending'), // pending | initiated | processing | paid | failed | expired | cancelled | refunded
     verifiedByBankCheck: boolean('verified_by_bank_check').notNull().default(false),
     refundRequested: boolean('refund_requested').notNull().default(false),
     reviewedBy: integer('reviewed_by').references(() => profiles.id, { onDelete: 'set null' }),
     adminNote: text('admin_note').default(''),
+    initiatedAt: timestamp('initiated_at'),
+    expiresAt: timestamp('expires_at'),
     paidAt: timestamp('paid_at'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),

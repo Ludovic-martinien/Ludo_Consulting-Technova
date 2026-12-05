@@ -8,6 +8,7 @@ import {
   Download,
   Eye,
   FileCheck2,
+  Paperclip,
   RotateCcw,
   Search,
   ShieldAlert,
@@ -17,6 +18,7 @@ import {
 import { downloadCsv, downloadTransactionReceipt } from '../../lib/adminCsv';
 import { formatDateTime, formatXaf, paymentMethodLabel } from '../../lib/format';
 import type { AdminTransactionRecord, PaymentBeneficiary } from '../../types/platform';
+import { AuthenticatedProofActions } from '../checkout/ProofUploader';
 import { statusChipClasses } from './AdminOverviewView';
 
 interface AdminTransactionsPanelProps {
@@ -330,9 +332,11 @@ export function AdminTransactionsPanel({
             <option value="all">Tous statuts</option>
             {mode === 'proofs' && <option value="with_proof">Avec justificatif</option>}
             <option value="processing">En cours de vérification</option>
+            <option value="initiated">Paiement initié</option>
             <option value="pending">En attente</option>
             <option value="paid">Confirmé</option>
             <option value="failed">Refusé</option>
+            <option value="expired">Expiré</option>
             <option value="cancelled">Annulé</option>
             <option value="refunded">Remboursé</option>
           </select>
@@ -492,13 +496,23 @@ export function AdminTransactionsPanel({
                         {formatDateTime(tx.paidAt || tx.createdAt, 'fr')}
                       </td>
                       <td className="py-3 px-3 font-mono text-[11px] whitespace-nowrap">
-                        {tx.clientProofReference ? (
-                          <span className="px-2 py-0.5 rounded bg-slate-100 text-[#0B132B] font-semibold">
-                            {tx.clientProofReference}
-                          </span>
-                        ) : (
-                          <span className="text-slate-400">Aucun</span>
-                        )}
+                        <div className="inline-flex items-center gap-1.5">
+                          {tx.clientProofReference ? (
+                            <span className="px-2 py-0.5 rounded bg-slate-100 text-[#0B132B] font-semibold">
+                              {tx.clientProofReference}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">Aucun</span>
+                          )}
+                          {tx.proofFileUrl && (
+                            <span
+                              title={tx.proofOriginalName || 'Fichier justificatif joint'}
+                              className="inline-flex items-center text-[#2563EB]"
+                            >
+                              <Paperclip className="w-3.5 h-3.5" />
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3 px-3 text-center whitespace-nowrap">
                         <span
@@ -701,6 +715,18 @@ export function AdminTransactionsPanel({
                   </p>
                   {activeTx.clientProofNote && (
                     <p className="text-slate-600">Note client : « {activeTx.clientProofNote} »</p>
+                  )}
+                  {activeTx.proofFileUrl && (
+                    <div className="pt-2">
+                      <AuthenticatedProofActions
+                        paymentId={activeTx.id}
+                        fileName={activeTx.proofOriginalName}
+                        mimeType={activeTx.proofMimeType}
+                        sizeBytes={activeTx.proofSizeBytes}
+                        lang="fr"
+                        onError={(msg) => showToast(msg, 'error')}
+                      />
+                    </div>
                   )}
                   <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200/80 rounded-lg px-3 py-2 mt-2">
                     <strong>Règle de conformité :</strong> une simple capture d’écran ne constitue

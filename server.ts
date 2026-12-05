@@ -63,6 +63,12 @@ import {
 } from './src/lib/fintech.ts';
 import { registerAdminFintechRoutes } from './src/server/adminFintechRoutes.ts';
 import { registerAiManagerRoutes } from './src/server/aiManagerRoutes.ts';
+import {
+  computePaymentExpiry,
+  formatBeneficiaryLabel,
+  registerCheckoutPaymentRoutes,
+  resolveBeneficiaryForCheckout,
+} from './src/server/checkoutPaymentRoutes.ts';
 import { dispatchAiEvent, startAiBackgroundWorker } from './src/lib/aiManager/engine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -158,15 +164,19 @@ async function startServer() {
     return next();
   });
 
-  // Preserve rawBody for webhook signature verification
-  app.use(
-    express.json({
-      limit: '1mb',
-      verify: (req, _res, buf) => {
-        (req as Request & { rawBody?: string }).rawBody = buf.toString('utf8');
-      },
-    })
-  );
+  // Preserve rawBody for webhook signature verification (skip only proof upload route which uses route-scoped 8mb parser)
+  const defaultJsonParser = express.json({
+    limit: '1mb',
+    verify: (req, _res, buf) => {
+      (req as Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+    },
+  });
+  app.use((req, res, next) => {
+    if (req.method === 'POST' && /^\/api\/payments\/\d+\/submit-proof\/?$/.test(req.path)) {
+      return next();
+    }
+    return defaultJsonParser(req, res, next);
+  });
 
   // Rate limiters on sensitive endpoints
   const publicFormLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 20, keyPrefix: 'form' });
@@ -895,9 +905,13 @@ async function startServer() {
         paymentMethod: parsed.data.paymentMethod,
       });
       const amountDue = feeCalc.totalAmount;
-      const defaultBen = await resolveDefaultBeneficiary(parsed.data.paymentMethod);
+      const defaultBen = await resolveBeneficiaryForCheckout(
+        parsed.data.paymentMethod,
+        parsed.data.beneficiaryId
+      );
       const enrollmentNumber = generateReference('ENR');
       const transactionReference = generateReference('PAY');
+      const expiresAt = computePaymentExpiry(parsed.data.paymentMethod);
 
       // ALWAYS created as pending until manual verification by administrator
       const result = await db.transaction(async (tx) => {
@@ -925,9 +939,7 @@ async function startServer() {
             userId,
             enrollmentId: createdEnrollment.id,
             beneficiaryId: defaultBen?.id ?? null,
-            beneficiaryLabel: defaultBen
-              ? `${defaultBen.operatorName} · ${defaultBen.receptionNumber || defaultBen.beneficiaryName}`
-              : '',
+            beneficiaryLabel: formatBeneficiaryLabel(defaultBen),
             provider: 'manual',
             transactionReference,
             baseAmount: feeCalc.baseAmount,
@@ -937,6 +949,7 @@ async function startServer() {
             currency: 'XAF',
             paymentMethod: parsed.data.paymentMethod,
             paymentStatus: 'pending',
+            expiresAt,
           })
           .returning();
 
@@ -1093,10 +1106,14 @@ async function startServer() {
         paymentMethod: parsed.data.paymentMethod,
       });
       const totalAmount = feeCalc.totalAmount;
-      const defaultBen = await resolveDefaultBeneficiary(parsed.data.paymentMethod);
+      const defaultBen = await resolveBeneficiaryForCheckout(
+        parsed.data.paymentMethod,
+        parsed.data.beneficiaryId
+      );
 
       const orderNumber = generateReference('ORD');
       const transactionReference = generateReference('PAY');
+      const expiresAt = computePaymentExpiry(parsed.data.paymentMethod);
 
       // ALWAYS pending until verified by administrator (or signed aggregator webhook)
       const result = await db.transaction(async (tx) => {
@@ -1131,9 +1148,7 @@ async function startServer() {
             userId,
             orderId: createdOrder.id,
             beneficiaryId: defaultBen?.id ?? null,
-            beneficiaryLabel: defaultBen
-              ? `${defaultBen.operatorName} · ${defaultBen.receptionNumber || defaultBen.beneficiaryName}`
-              : '',
+            beneficiaryLabel: formatBeneficiaryLabel(defaultBen),
             provider: 'manual',
             transactionReference,
             baseAmount: feeCalc.baseAmount,
@@ -1143,6 +1158,7 @@ async function startServer() {
             currency: 'XAF',
             paymentMethod: parsed.data.paymentMethod,
             paymentStatus: 'pending',
+            expiresAt,
           })
           .returning();
 
@@ -1192,111 +1208,8 @@ async function startServer() {
     }
   });
 
-  app.post(
-    '/api/payments/:id/submit-proof',
-    requireAuth,
-    transactionLimiter,
-    async (req: AuthRequest, res) => {
-      const id = parsePositiveInt(getParam(req, 'id'));
-      if (!id) return res.status(400).json({ error: 'Identifiant de paiement invalide.' });
-
-      const parsed = submitPaymentProofSchema.safeParse(req.body);
-      if (!parsed.success) {
-        return res.status(400).json({ error: formatZodError(parsed.error) });
-      }
-
-      try {
-        const [payment] = await db
-          .select()
-          .from(payments)
-          .where(and(eq(payments.id, id), eq(payments.userId, req.profile!.id)))
-          .limit(1);
-
-        if (!payment) {
-          return res.status(404).json({ error: 'Paiement introuvable.' });
-        }
-        if (payment.paymentStatus === 'paid') {
-          return res.status(400).json({ error: 'Ce paiement a déjà été confirmé.' });
-        }
-        if (payment.paymentStatus === 'cancelled' || payment.paymentStatus === 'refunded') {
-          return res.status(400).json({ error: 'Ce paiement n’est plus modifiable.' });
-        }
-
-        const updated = await db.transaction(async (tx) => {
-          const [p] = await tx
-            .update(payments)
-            .set({
-              clientProofReference: parsed.data.clientProofReference,
-              clientProofNote: parsed.data.clientProofNote || '',
-              paymentMethod: parsed.data.paymentMethod || payment.paymentMethod,
-              paymentStatus: 'processing', // NEVER paid automatically!
-              updatedAt: new Date(),
-            })
-            .where(eq(payments.id, payment.id))
-            .returning();
-
-          if (payment.orderId) {
-            await tx
-              .update(orders)
-              .set({ orderStatus: 'processing', updatedAt: new Date() })
-              .where(eq(orders.id, payment.orderId));
-          }
-          if (payment.enrollmentId) {
-            await tx
-              .update(enrollments)
-              .set({ paymentStatus: 'processing', updatedAt: new Date() })
-              .where(eq(enrollments.id, payment.enrollmentId));
-          }
-          return p;
-        });
-
-        await createUserNotification({
-          userId: req.profile!.id,
-          title: 'Justificatif transmis pour vérification',
-          message: `Référence transmise : ${parsed.data.clientProofReference}. Un administrateur va vérifier et confirmer votre paiement (${payment.transactionReference}).`,
-          kind: 'payment',
-        });
-
-        await notifyAllAdmins({
-          title: `Justificatif transmis (${payment.transactionReference})`,
-          message: `${req.profile!.fullName || req.profile!.email} a transmis la référence « ${parsed.data.clientProofReference} » (${payment.amount.toLocaleString('fr-FR')} FCFA).`,
-          kind: 'payment',
-        });
-
-        await runFraudDetectionScan({ onlyPaymentId: payment.id, notifyAdminsOnNew: true });
-
-        await writeAuditLog({
-          req,
-          action: 'payment.proof_submitted',
-          entityType: 'payment',
-          entityId: payment.id,
-          summary: `Justificatif soumis pour ${payment.transactionReference} (réf. client : ${parsed.data.clientProofReference})`,
-          metadata: { clientProofReference: parsed.data.clientProofReference },
-        });
-
-        dispatchAiEvent(
-          'new_payment_proof',
-          payment.id,
-          `Justificatif de paiement transmis pour ${payment.transactionReference} (réf. ${parsed.data.clientProofReference})`,
-          {
-            paymentId: payment.id,
-            transactionReference: payment.transactionReference,
-            clientProofReference: parsed.data.clientProofReference,
-            amount: payment.amount,
-          }
-        );
-
-        return res.json({
-          payment: updated,
-          message:
-            'Votre référence de paiement a été transmise. Le statut passe en cours de vérification par un administrateur.',
-        });
-      } catch (error) {
-        console.error('POST /api/payments/:id/submit-proof error:', error);
-        return res.status(500).json({ error: 'Impossible d’enregistrer votre justificatif.' });
-      }
-    }
-  );
+  // Modern checkout, real-time tracking, payment initiation & proof upload/download routes
+  registerCheckoutPaymentRoutes(app);
 
   app.post('/api/notifications/read-all', requireAuth, async (req: AuthRequest, res) => {
     try {

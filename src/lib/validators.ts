@@ -52,9 +52,11 @@ export const paymentMethodEnum = z.enum([
 
 export const paymentStatusEnum = z.enum([
   'pending',
+  'initiated',
   'processing',
   'paid',
   'failed',
+  'expired',
   'cancelled',
   'refunded',
 ]);
@@ -65,6 +67,7 @@ export const createEnrollmentSchema = z.object({
   courseId: z.number().int().positive(),
   sessionId: z.number().int().positive().nullable().optional(),
   paymentMethod: paymentMethodEnum.default('airtel_money'),
+  beneficiaryId: z.number().int().positive().nullable().optional(),
 });
 
 export const createOrderSchema = z.object({
@@ -78,17 +81,48 @@ export const createOrderSchema = z.object({
     .min(1, 'Panier vide')
     .max(30),
   paymentMethod: paymentMethodEnum.default('airtel_money'),
+  beneficiaryId: z.number().int().positive().nullable().optional(),
   notes: z.string().trim().max(500).optional().default(''),
+});
+
+export const checkoutPreviewSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        productId: z.number().int().positive(),
+        quantity: z.number().int().min(1).max(20).default(1),
+      })
+    )
+    .max(30)
+    .optional(),
+  courseId: z.number().int().positive().optional(),
+  paymentMethod: paymentMethodEnum.default('airtel_money'),
+  beneficiaryId: z.number().int().positive().nullable().optional(),
+});
+
+export const initiatePaymentSchema = z.object({
+  paymentMethod: paymentMethodEnum.optional(),
+  beneficiaryId: z.number().int().positive().nullable().optional(),
+  payerNote: z.string().trim().max(400).optional(),
+  markInitiated: z.boolean().optional().default(true),
 });
 
 export const submitPaymentProofSchema = z.object({
   clientProofReference: z.string().trim().min(3, 'Référence de transaction requise').max(120),
   clientProofNote: z.string().trim().max(600).optional().default(''),
   paymentMethod: paymentMethodEnum.optional(),
+  beneficiaryId: z.number().int().positive().nullable().optional(),
+  proofFile: z
+    .object({
+      fileName: z.string().trim().min(1).max(180),
+      mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'application/pdf']),
+      dataBase64: z.string().min(16).max(7_200_000), // ~5 MB binary cap in base64
+    })
+    .optional(),
 });
 
 export const reviewPaymentSchema = z.object({
-  decision: z.enum(['paid', 'failed', 'cancelled', 'refunded', 'note_only']),
+  decision: z.enum(['paid', 'failed', 'cancelled', 'refunded', 'expired', 'note_only']),
   adminNote: z.string().trim().max(600).optional().default(''),
   verifiedByBankCheck: z.boolean().optional().default(false),
   beneficiaryId: z.number().int().positive().nullable().optional(),
@@ -246,6 +280,11 @@ export const beneficiaryInputSchema = z.object({
   accountKind: z.enum(['personal_provisional', 'merchant_official']).default('personal_provisional'),
   beneficiaryName: z.string().trim().min(2, 'Nom du bénéficiaire requis').max(160),
   receptionNumber: z.string().trim().max(120).default(''),
+  bankName: z.string().trim().max(140).optional().default(''),
+  accountNumber: z.string().trim().max(120).optional().default(''),
+  iban: z.string().trim().max(80).optional().default(''),
+  swiftBic: z.string().trim().max(40).optional().default(''),
+  branchName: z.string().trim().max(140).optional().default(''),
   isActive: z.boolean().default(true),
   instructions: z.string().trim().max(1500).default(''),
   apiProviderSlug: z.string().trim().max(60).optional().default(''),

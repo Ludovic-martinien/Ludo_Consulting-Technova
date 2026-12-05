@@ -18,6 +18,8 @@ import { LegalPage } from './pages/LegalPage';
 import { AuthPage } from './pages/AuthPage';
 import { ClientSpacePage } from './pages/ClientSpacePage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
+import { CheckoutPage } from './pages/CheckoutPage';
+import { OrderPaymentPage } from './pages/OrderPaymentPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 
 class AppErrorBoundary extends React.Component<
@@ -134,18 +136,30 @@ function RouterShell() {
     page = <AuthPage />;
   } else if (path === '/espace') {
     page = <ClientSpacePage />;
+  } else if (path === '/commande') {
+    page = <CheckoutPage />;
+  } else if (path.startsWith('/commande/')) {
+    const ref = decodeURIComponent(path.slice('/commande/'.length));
+    page = <OrderPaymentPage reference={ref} />;
+  } else if (path.startsWith('/paiement/')) {
+    const ref = decodeURIComponent(path.slice('/paiement/'.length));
+    page = <OrderPaymentPage reference={ref} />;
   } else {
     page = <NotFoundPage />;
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-[#0B132B]">
-      <Header />
+    <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-[#0B132B] print:bg-white">
+      <div className="print:hidden">
+        <Header />
+      </div>
       <main className="flex-1">{page}</main>
-      <Footer />
-      <CartDrawer />
-      <LudoClientAssistantWidget />
-      <ToastBanner />
+      <div className="print:hidden">
+        <Footer />
+        <CartDrawer />
+        <LudoClientAssistantWidget />
+        <ToastBanner />
+      </div>
     </div>
   );
 }

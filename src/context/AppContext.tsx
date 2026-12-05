@@ -155,6 +155,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       '/mentions-legales': `${lang === 'fr' ? 'Mentions légales' : 'Legal Notice'} — ${brand}`,
       '/auth': `${lang === 'fr' ? 'Connexion' : 'Sign in'} — ${brand}`,
       '/espace': `${lang === 'fr' ? 'Espace client & apprenant' : 'Client & Learner Space'} — ${brand}`,
+      '/commande': `${lang === 'fr' ? 'Commande & paiement' : 'Checkout & Payment'} — ${brand}`,
       '/admin': `${lang === 'fr' ? 'Administration' : 'Admin Dashboard'} — ${brand}`,
     };
     const matched =
@@ -163,7 +164,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ? `Formation — LUDO ACADEMY | ${brand}`
         : path.startsWith('/market/')
           ? `Produit — LUDO SHOP | ${brand}`
-          : `${brand}`);
+          : path.startsWith('/commande/') || path.startsWith('/paiement/')
+            ? `${lang === 'fr' ? 'Suivi de paiement' : 'Payment tracking'} — ${brand}`
+            : `${brand}`);
     document.title = matched;
 
     const canonicalUrl = `${window.location.origin}${window.location.pathname}`;

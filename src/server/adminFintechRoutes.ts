@@ -212,6 +212,7 @@ export async function loadEnrichedTransactions() {
 
     return {
       ...p,
+      proofFileUrl: p.proofFileUrl ? `/api/payments/${p.id}/proof-file` : '',
       baseAmount,
       beneficiaryLabel,
       userName: user?.fullName || user?.email || `Utilisateur #${p.userId}`,
@@ -244,6 +245,11 @@ export function registerAdminFintechRoutes(app: Express): void {
           accountKind: paymentBeneficiaries.accountKind,
           beneficiaryName: paymentBeneficiaries.beneficiaryName,
           receptionNumber: paymentBeneficiaries.receptionNumber,
+          bankName: paymentBeneficiaries.bankName,
+          accountNumber: paymentBeneficiaries.accountNumber,
+          iban: paymentBeneficiaries.iban,
+          swiftBic: paymentBeneficiaries.swiftBic,
+          branchName: paymentBeneficiaries.branchName,
           instructions: paymentBeneficiaries.instructions,
         })
         .from(paymentBeneficiaries)
@@ -307,7 +313,10 @@ export function registerAdminFintechRoutes(app: Express): void {
 
       const paidTx = enrichedTx.filter((t) => t.paymentStatus === 'paid');
       const pendingTx = enrichedTx.filter(
-        (t) => t.paymentStatus === 'pending' || t.paymentStatus === 'processing'
+        (t) =>
+          t.paymentStatus === 'pending' ||
+          t.paymentStatus === 'initiated' ||
+          t.paymentStatus === 'processing'
       );
       const totalRevenueXaf = paidTx.reduce((s, t) => s + t.amount, 0);
       const pendingRevenueXaf = pendingTx.reduce((s, t) => s + t.amount, 0);
@@ -910,6 +919,11 @@ export function registerAdminFintechRoutes(app: Express): void {
           accountKind: parsed.data.accountKind,
           beneficiaryName: parsed.data.beneficiaryName,
           receptionNumber: parsed.data.receptionNumber,
+          bankName: parsed.data.bankName || '',
+          accountNumber: parsed.data.accountNumber || '',
+          iban: parsed.data.iban || '',
+          swiftBic: parsed.data.swiftBic || '',
+          branchName: parsed.data.branchName || '',
           isActive: parsed.data.isActive,
           instructions: parsed.data.instructions,
           apiProviderSlug: parsed.data.apiProviderSlug || '',
@@ -977,6 +991,11 @@ export function registerAdminFintechRoutes(app: Express): void {
           accountKind: nextAccountKind,
           beneficiaryName: parsed.data.beneficiaryName ?? existing.beneficiaryName,
           receptionNumber: parsed.data.receptionNumber ?? existing.receptionNumber,
+          bankName: parsed.data.bankName ?? existing.bankName,
+          accountNumber: parsed.data.accountNumber ?? existing.accountNumber,
+          iban: parsed.data.iban ?? existing.iban,
+          swiftBic: parsed.data.swiftBic ?? existing.swiftBic,
+          branchName: parsed.data.branchName ?? existing.branchName,
           isActive: parsed.data.isActive ?? existing.isActive,
           instructions: parsed.data.instructions ?? existing.instructions,
           apiProviderSlug: parsed.data.apiProviderSlug ?? existing.apiProviderSlug,

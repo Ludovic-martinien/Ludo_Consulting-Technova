@@ -411,24 +411,43 @@ export function ClientSpacePage() {
                             <p className={`text-xs font-semibold ${pMeta.textClass}`}>
                               {pMeta.label} · {enrollmentStatusLabel(enr.enrollmentStatus, lang)}
                             </p>
-                            {enr.payment &&
-                              (enr.payment.paymentStatus === 'pending' ||
-                                enr.payment.paymentStatus === 'failed' ||
-                                enr.payment.paymentStatus === 'processing') && (
-                                <button
-                                  type="button"
-                                  onClick={() => openProofForm(enr.payment!)}
-                                  className="mt-1 inline-flex items-center h-9 px-3.5 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg cursor-pointer"
-                                >
-                                  {enr.payment.clientProofReference
-                                    ? lang === 'fr'
-                                      ? 'Modifier la réf. de paiement'
-                                      : 'Update payment ref.'
-                                    : lang === 'fr'
-                                      ? 'Transmettre réf. de paiement'
-                                      : 'Submit payment ref.'}
-                                </button>
-                              )}
+                            {enr.payment && (
+                              <div className="mt-1.5 flex flex-wrap lg:justify-end gap-2">
+                                {['pending', 'initiated', 'failed', 'processing'].includes(
+                                  enr.payment.paymentStatus
+                                ) ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      navigate(
+                                        `/commande/${encodeURIComponent(enr.payment!.transactionReference)}`
+                                      )
+                                    }
+                                    className="inline-flex items-center h-9 px-3.5 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg cursor-pointer"
+                                  >
+                                    {enr.payment.paymentStatus === 'processing'
+                                      ? lang === 'fr'
+                                        ? 'Suivre la vérification'
+                                        : 'Track verification'
+                                      : lang === 'fr'
+                                        ? 'Payer / Joindre reçu'
+                                        : 'Pay / Upload receipt'}
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      navigate(
+                                        `/commande/${encodeURIComponent(enr.payment!.transactionReference)}`
+                                      )
+                                    }
+                                    className="inline-flex items-center h-9 px-3.5 text-xs font-semibold text-[#0B132B] bg-white border border-slate-300 hover:border-[#2563EB] rounded-lg cursor-pointer"
+                                  >
+                                    {lang === 'fr' ? 'Voir le suivi & reçu' : 'View tracking & receipt'}
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </div>
                         </div>
 
@@ -622,24 +641,52 @@ export function ClientSpacePage() {
                               {formatXaf(order.totalAmount, lang)}
                             </p>
                             <p className={`text-xs font-semibold ${pMeta.textClass}`}>{pMeta.label}</p>
-                            {order.payment &&
-                              ['pending', 'processing', 'failed'].includes(
-                                order.payment.paymentStatus
-                              ) && (
-                                <button
-                                  type="button"
-                                  onClick={() => openProofForm(order.payment!)}
-                                  className="inline-flex items-center h-9 px-3.5 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg cursor-pointer"
-                                >
-                                  {order.payment.clientProofReference
-                                    ? lang === 'fr'
-                                      ? 'Mettre à jour la réf.'
-                                      : 'Update proof ref.'
-                                    : lang === 'fr'
-                                      ? 'Transmettre réf. de paiement'
-                                      : 'Submit payment ref.'}
-                                </button>
-                              )}
+                            {order.payment && (
+                              <div className="flex flex-wrap sm:justify-end gap-2 pt-1">
+                                {['pending', 'initiated', 'processing', 'failed'].includes(
+                                  order.payment.paymentStatus
+                                ) ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        navigate(
+                                          `/commande/${encodeURIComponent(order.payment!.transactionReference)}`
+                                        )
+                                      }
+                                      className="inline-flex items-center h-9 px-3.5 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg cursor-pointer"
+                                    >
+                                      {order.payment.paymentStatus === 'processing'
+                                        ? lang === 'fr'
+                                          ? 'Suivre le paiement'
+                                          : 'Track payment'
+                                        : lang === 'fr'
+                                          ? 'Payer / Joindre reçu'
+                                          : 'Pay / Upload proof'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openProofForm(order.payment!)}
+                                      className="inline-flex items-center h-9 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+                                    >
+                                      {lang === 'fr' ? 'Réf. rapide' : 'Quick ref.'}
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      navigate(
+                                        `/commande/${encodeURIComponent(order.payment!.transactionReference)}`
+                                      )
+                                    }
+                                    className="inline-flex items-center h-9 px-3.5 text-xs font-semibold text-[#0B132B] bg-white border border-slate-300 hover:border-[#2563EB] rounded-lg cursor-pointer"
+                                  >
+                                    {lang === 'fr' ? 'Reçu & suivi' : 'Receipt & tracking'}
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </div>
                         </div>
 
