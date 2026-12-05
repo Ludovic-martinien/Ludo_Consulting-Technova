@@ -558,6 +558,385 @@ export const auditLogs = pgTable(
   ]
 );
 
+// =========================================================================
+// LUDO AI MANAGER — Multi-Agent System, Missions, Approvals & Governance
+// =========================================================================
+
+export const aiSystemSettings = pgTable('ai_system_settings', {
+  id: serial('id').primaryKey(),
+  key: text('key').notNull().unique().default('main'),
+  globalEnabled: boolean('global_enabled').notNull().default(true),
+  backgroundWorkerEnabled: boolean('background_worker_enabled').notNull().default(true),
+  workerIntervalSeconds: integer('worker_interval_seconds').notNull().default(60),
+  defaultProvider: text('default_provider').notNull().default('gemini'), // gemini | openai | anthropic
+  defaultModel: text('default_model').notNull().default('gemini-4-hydrogen'),
+  defaultThinkingLevel: text('default_thinking_level').notNull().default('LOW'), // LOW | MEDIUM | HIGH
+  globalDailyTokenLimit: integer('global_daily_token_limit').notNull().default(500000),
+  globalDailyMissionLimit: integer('global_daily_mission_limit').notNull().default(120),
+  maxRequestsPerMinute: integer('max_requests_per_minute').notNull().default(20),
+  usdToXafRate: integer('usd_to_xaf_rate').notNull().default(610),
+  inputTokenPricePerMillionUsd: text('input_token_price_per_million_usd').notNull().default('0.15'),
+  outputTokenPricePerMillionUsd: text('output_token_price_per_million_usd').notNull().default('0.60'),
+  notifyOnApproval: boolean('notify_on_approval').notNull().default(true),
+  notifyOnCriticalAnomaly: boolean('notify_on_critical_anomaly').notNull().default(true),
+  notifyOnAgentError: boolean('notify_on_agent_error').notNull().default(true),
+  notifyOnReport: boolean('notify_on_report').notNull().default(true),
+  dedupeWindowMinutes: integer('dedupe_window_minutes').notNull().default(120),
+  updatedBy: integer('updated_by').references(() => profiles.id, { onDelete: 'set null' }),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const aiAgents = pgTable(
+  'ai_agents',
+  {
+    id: serial('id').primaryKey(),
+    code: text('code').notNull().unique(), // admin | client | academy | business | guardian
+    name: text('name').notNull(),
+    roleTitle: text('role_title').notNull(),
+    description: text('description').notNull(),
+    missionStatement: text('mission_statement').notNull(),
+    responsibilities: jsonb('responsibilities').$type<string[]>().notNull().default([]),
+    avatarIcon: text('avatar_icon').notNull().default('bot'),
+    accentColor: text('accent_color').notNull().default('#2563EB'),
+    status: text('status').notNull().default('active'), // active | paused | disabled
+    autonomyLevel: integer('autonomy_level').notNull().default(1), // 1 = Assistance | 2 = Supervisée | 3 = Autonomie contrôlée
+    provider: text('provider').notNull().default('gemini'),
+    model: text('model').notNull().default('gemini-4-hydrogen'),
+    thinkingLevel: text('thinking_level').notNull().default('LOW'),
+    maxDailyMissions: integer('max_daily_missions').notNull().default(40),
+    maxDailyTokens: integer('max_daily_tokens').notNull().default(150000),
+    maxStepsPerMission: integer('max_steps_per_mission').notNull().default(4),
+    systemPromptExtra: text('system_prompt_extra').notNull().default(''),
+    config: jsonb('config').$type<Record<string, unknown>>().notNull().default({}),
+    lastRunAt: timestamp('last_run_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_ai_agents_code').on(table.code),
+    index('idx_ai_agents_status').on(table.status),
+  ]
+);
+
+export const aiAgentPermissions = pgTable(
+  'ai_agent_permissions',
+  {
+    id: serial('id').primaryKey(),
+    agentId: integer('agent_id')
+      .notNull()
+      .references(() => aiAgents.id, { onDelete: 'cascade' }),
+    permissionKey: text('permission_key').notNull(),
+    label: text('label').notNull(),
+    description: text('description').notNull().default(''),
+    category: text('category').notNull().default('read'), // read | draft | write | notify | report | sensitive
+    isAllowed: boolean('is_allowed').notNull().default(true),
+    requiresApproval: boolean('requires_approval').notNull().default(false),
+    minAutonomyLevel: integer('min_autonomy_level').notNull().default(1),
+    isHardLocked: boolean('is_hard_locked').notNull().default(false), // true for forbidden irreversible/financial ops
+    updatedBy: integer('updated_by').references(() => profiles.id, { onDelete: 'set null' }),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_ai_agent_perms_agent').on(table.agentId),
+    index('idx_ai_agent_perms_key').on(table.permissionKey),
+  ]
+);
+
+export const aiMissions = pgTable(
+  'ai_missions',
+  {
+    id: serial('id').primaryKey(),
+    referenceCode: text('reference_code').notNull().unique(),
+    idempotencyKey: text('idempotency_key').unique(),
+    agentId: integer('agent_id')
+      .notNull()
+      .references(() => aiAgents.id, { onDelete: 'cascade' }),
+    requestedBy: integer('requested_by').references(() => profiles.id, { onDelete: 'set null' }),
+    triggerType: text('trigger_type').notNull().default('manual'), // manual | event | schedule | visitor | learner
+    triggerEvent: text('trigger_event').default(''),
+    title: text('title').notNull(),
+    description: text('description').notNull(),
+    priority: text('priority').notNull().default('normal'), // low | normal | high | urgent
+    status: text('status').notNull().default('pending'), // pending | running | completed | failed | awaiting_approval | cancelled
+    autonomySnapshot: integer('autonomy_snapshot').notNull().default(1),
+    inputPayload: jsonb('input_payload').$type<Record<string, unknown>>().notNull().default({}),
+    resultSummary: text('result_summary').default(''),
+    resultMarkdown: text('result_markdown').default(''),
+    resultData: jsonb('result_data').$type<Record<string, unknown>>().notNull().default({}),
+    proposedAction: jsonb('proposed_action').$type<Record<string, unknown> | null>().default(null),
+    errorMessage: text('error_message').default(''),
+    attempts: integer('attempts').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(2),
+    durationMs: integer('duration_ms'),
+    promptTokens: integer('prompt_tokens').notNull().default(0),
+    completionTokens: integer('completion_tokens').notNull().default(0),
+    totalTokens: integer('total_tokens').notNull().default(0),
+    estimatedCostUsdMicros: integer('estimated_cost_usd_micros').notNull().default(0),
+    startedAt: timestamp('started_at'),
+    completedAt: timestamp('completed_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_ai_missions_agent').on(table.agentId),
+    index('idx_ai_missions_status').on(table.status),
+    index('idx_ai_missions_priority').on(table.priority),
+    index('idx_ai_missions_created').on(table.createdAt),
+    index('idx_ai_missions_requested_by').on(table.requestedBy),
+  ]
+);
+
+export const aiMissionLogs = pgTable(
+  'ai_mission_logs',
+  {
+    id: serial('id').primaryKey(),
+    missionId: integer('mission_id')
+      .notNull()
+      .references(() => aiMissions.id, { onDelete: 'cascade' }),
+    agentId: integer('agent_id')
+      .notNull()
+      .references(() => aiAgents.id, { onDelete: 'cascade' }),
+    level: text('level').notNull().default('info'), // info | warn | error | tool
+    stepNumber: integer('step_number').notNull().default(1),
+    toolName: text('tool_name').default(''),
+    message: text('message').notNull(),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_ai_mission_logs_mission').on(table.missionId),
+    index('idx_ai_mission_logs_created').on(table.createdAt),
+  ]
+);
+
+export const aiApprovals = pgTable(
+  'ai_approvals',
+  {
+    id: serial('id').primaryKey(),
+    referenceCode: text('reference_code').notNull().unique(),
+    missionId: integer('mission_id')
+      .notNull()
+      .references(() => aiMissions.id, { onDelete: 'cascade' }),
+    agentId: integer('agent_id')
+      .notNull()
+      .references(() => aiAgents.id, { onDelete: 'cascade' }),
+    actionType: text('action_type').notNull(), // update_quote_status | update_message_status | save_memory | create_quote_draft | send_client_reply_draft | create_admin_memo | guardian_alert_escalation
+    title: text('title').notNull(),
+    contextSummary: text('context_summary').notNull(),
+    proposedActionSummary: text('proposed_action_summary').notNull(),
+    affectedEntityType: text('affected_entity_type').default(''),
+    affectedEntityId: text('affected_entity_id').default(''),
+    payload: jsonb('payload').$type<Record<string, unknown>>().notNull().default({}),
+    editedPayload: jsonb('edited_payload').$type<Record<string, unknown> | null>().default(null),
+    possibleConsequences: text('possible_consequences').notNull().default(''),
+    expectedOutcome: text('expected_outcome').notNull().default(''),
+    status: text('status').notNull().default('pending'), // pending | approved | rejected | clarification_requested | executed
+    adminNote: text('admin_note').default(''),
+    clarificationQuestion: text('clarification_question').default(''),
+    reviewedBy: integer('reviewed_by').references(() => profiles.id, { onDelete: 'set null' }),
+    reviewedAt: timestamp('reviewed_at'),
+    executedAt: timestamp('executed_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_ai_approvals_status').on(table.status),
+    index('idx_ai_approvals_mission').on(table.missionId),
+    index('idx_ai_approvals_agent').on(table.agentId),
+    index('idx_ai_approvals_created').on(table.createdAt),
+  ]
+);
+
+export const aiConversations = pgTable(
+  'ai_conversations',
+  {
+    id: serial('id').primaryKey(),
+    referenceCode: text('reference_code').notNull().unique(),
+    agentId: integer('agent_id')
+      .notNull()
+      .references(() => aiAgents.id, { onDelete: 'cascade' }),
+    userId: integer('user_id').references(() => profiles.id, { onDelete: 'cascade' }),
+    sessionKey: text('session_key').default(''),
+    channel: text('channel').notNull().default('admin'), // admin | public_client | learner_academy | business
+    title: text('title').notNull().default('Nouvelle conversation'),
+    contextEntityType: text('context_entity_type').default(''),
+    contextEntityId: text('context_entity_id').default(''),
+    status: text('status').notNull().default('active'), // active | archived
+    lastMessageAt: timestamp('last_message_at').defaultNow().notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_ai_conversations_user').on(table.userId),
+    index('idx_ai_conversations_session').on(table.sessionKey),
+    index('idx_ai_conversations_agent').on(table.agentId),
+    index('idx_ai_conversations_channel').on(table.channel),
+  ]
+);
+
+export const aiMessages = pgTable(
+  'ai_messages',
+  {
+    id: serial('id').primaryKey(),
+    conversationId: integer('conversation_id')
+      .notNull()
+      .references(() => aiConversations.id, { onDelete: 'cascade' }),
+    role: text('role').notNull(), // user | assistant | system
+    content: text('content').notNull(),
+    toolCalls: jsonb('tool_calls').$type<Array<Record<string, unknown>>>().notNull().default([]),
+    promptTokens: integer('prompt_tokens').notNull().default(0),
+    completionTokens: integer('completion_tokens').notNull().default(0),
+    totalTokens: integer('total_tokens').notNull().default(0),
+    estimatedCostUsdMicros: integer('estimated_cost_usd_micros').notNull().default(0),
+    modelUsed: text('model_used').default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_ai_messages_conv').on(table.conversationId),
+    index('idx_ai_messages_created').on(table.createdAt),
+  ]
+);
+
+export const aiNotifications = pgTable(
+  'ai_notifications',
+  {
+    id: serial('id').primaryKey(),
+    dedupeKey: text('dedupe_key').default(''),
+    agentId: integer('agent_id').references(() => aiAgents.id, { onDelete: 'set null' }),
+    missionId: integer('mission_id').references(() => aiMissions.id, { onDelete: 'set null' }),
+    approvalId: integer('approval_id').references(() => aiApprovals.id, { onDelete: 'set null' }),
+    severity: text('severity').notNull().default('info'), // info | attention | important | critical
+    category: text('category').notNull().default('system'), // approval | lead | payment | anomaly | error | report | system
+    title: text('title').notNull(),
+    message: text('message').notNull(),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+    isRead: boolean('is_read').notNull().default(false),
+    readAt: timestamp('read_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_ai_notifs_read').on(table.isRead),
+    index('idx_ai_notifs_severity').on(table.severity),
+    index('idx_ai_notifs_dedupe').on(table.dedupeKey),
+    index('idx_ai_notifs_created').on(table.createdAt),
+  ]
+);
+
+export const aiUsage = pgTable(
+  'ai_usage',
+  {
+    id: serial('id').primaryKey(),
+    agentId: integer('agent_id').references(() => aiAgents.id, { onDelete: 'set null' }),
+    missionId: integer('mission_id').references(() => aiMissions.id, { onDelete: 'set null' }),
+    conversationId: integer('conversation_id').references(() => aiConversations.id, {
+      onDelete: 'set null',
+    }),
+    provider: text('provider').notNull().default('gemini'),
+    model: text('model').notNull().default('gemini-4-hydrogen'),
+    operationType: text('operation_type').notNull().default('mission'), // mission | routing | chat | report | event | guardian
+    promptTokens: integer('prompt_tokens').notNull().default(0),
+    completionTokens: integer('completion_tokens').notNull().default(0),
+    thoughtsTokens: integer('thoughts_tokens').notNull().default(0),
+    totalTokens: integer('total_tokens').notNull().default(0),
+    estimatedCostUsdMicros: integer('estimated_cost_usd_micros').notNull().default(0),
+    estimatedCostXaf: integer('estimated_cost_xaf').notNull().default(0),
+    latencyMs: integer('latency_ms').notNull().default(0),
+    success: boolean('success').notNull().default(true),
+    errorCode: text('error_code').default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_ai_usage_agent').on(table.agentId),
+    index('idx_ai_usage_created').on(table.createdAt),
+    index('idx_ai_usage_provider').on(table.provider),
+  ]
+);
+
+export const aiSchedules = pgTable(
+  'ai_schedules',
+  {
+    id: serial('id').primaryKey(),
+    code: text('code').notNull().unique(),
+    agentId: integer('agent_id')
+      .notNull()
+      .references(() => aiAgents.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    scheduleType: text('schedule_type').notNull().default('cron'), // cron | event
+    cronFrequency: text('cron_frequency').default('daily'), // hourly | daily | weekly | monthly
+    runHourUtc: integer('run_hour_utc').default(7),
+    runDayOfWeek: integer('run_day_of_week').default(1), // 0-6 (1 = lundi)
+    runDayOfMonth: integer('run_day_of_month').default(1), // 1-28
+    eventTrigger: text('event_trigger').default(''), // new_enrollment | new_order | new_service_request | new_contact_message | new_payment_proof | payment_failed | technical_error
+    missionPromptTemplate: text('mission_prompt_template').notNull(),
+    priority: text('priority').notNull().default('normal'),
+    isEnabled: boolean('is_enabled').notNull().default(true),
+    lastRunAt: timestamp('last_run_at'),
+    nextRunAt: timestamp('next_run_at'),
+    lastStatus: text('last_status').default('never'), // never | completed | awaiting_approval | failed | skipped
+    lastError: text('last_error').default(''),
+    runCount: integer('run_count').notNull().default(0),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_ai_schedules_type').on(table.scheduleType),
+    index('idx_ai_schedules_event').on(table.eventTrigger),
+    index('idx_ai_schedules_enabled').on(table.isEnabled),
+  ]
+);
+
+export const aiMemory = pgTable(
+  'ai_memory',
+  {
+    id: serial('id').primaryKey(),
+    agentId: integer('agent_id').references(() => aiAgents.id, { onDelete: 'set null' }), // null = mémoire partagée globale
+    category: text('category').notNull().default('official_info'), // official_info | validated_instruction | internal_procedure | admin_decision | preference | temporary_context | ai_proposal
+    trustLevel: text('trust_level').notNull().default('official'), // official | validated | temporary | ai_proposal
+    title: text('title').notNull(),
+    content: text('content').notNull(),
+    tags: jsonb('tags').$type<string[]>().notNull().default([]),
+    isActive: boolean('is_active').notNull().default(true),
+    expiresAt: timestamp('expires_at'),
+    createdBy: integer('created_by').references(() => profiles.id, { onDelete: 'set null' }),
+    validatedBy: integer('validated_by').references(() => profiles.id, { onDelete: 'set null' }),
+    validatedAt: timestamp('validated_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_ai_memory_category').on(table.category),
+    index('idx_ai_memory_trust').on(table.trustLevel),
+    index('idx_ai_memory_agent').on(table.agentId),
+    index('idx_ai_memory_active').on(table.isActive),
+  ]
+);
+
+export const aiAuditLogs = pgTable(
+  'ai_audit_logs',
+  {
+    id: serial('id').primaryKey(),
+    actorType: text('actor_type').notNull().default('system'), // admin | user | visitor | agent | scheduler | system
+    actorId: integer('actor_id').references(() => profiles.id, { onDelete: 'set null' }),
+    actorLabel: text('actor_label').notNull().default('system'),
+    agentId: integer('agent_id').references(() => aiAgents.id, { onDelete: 'set null' }),
+    missionId: integer('mission_id').references(() => aiMissions.id, { onDelete: 'set null' }),
+    approvalId: integer('approval_id').references(() => aiApprovals.id, { onDelete: 'set null' }),
+    action: text('action').notNull(),
+    severity: text('severity').notNull().default('info'), // info | warning | critical
+    summary: text('summary').notNull(),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+    ipAddress: text('ip_address').default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_ai_audit_created').on(table.createdAt),
+    index('idx_ai_audit_action').on(table.action),
+    index('idx_ai_audit_agent').on(table.agentId),
+    index('idx_ai_audit_severity').on(table.severity),
+  ]
+);
+
 // Relations
 export const profilesRelations = relations(profiles, ({ many }) => ({
   enrollments: many(enrollments),

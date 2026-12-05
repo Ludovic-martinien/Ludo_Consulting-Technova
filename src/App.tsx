@@ -4,6 +4,7 @@ import { AppProvider, useApp } from './context/AppContext';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { CartDrawer } from './components/CartDrawer';
+import { LudoClientAssistantWidget } from './components/LudoClientAssistantWidget';
 import { HomePage } from './pages/HomePage';
 import { AcademyPage } from './pages/AcademyPage';
 import { CourseDetailPage } from './pages/CourseDetailPage';
@@ -143,6 +144,7 @@ function RouterShell() {
       <main className="flex-1">{page}</main>
       <Footer />
       <CartDrawer />
+      <LudoClientAssistantWidget />
       <ToastBanner />
     </div>
   );

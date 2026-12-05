@@ -46,6 +46,7 @@ import type {
 export type AdminSectionKey =
   | 'overview'
   | 'analytics'
+  | 'ai_manager'
   | 'ai'
   | 'users'
   | 'clients'

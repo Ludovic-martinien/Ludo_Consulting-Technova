@@ -62,6 +62,8 @@ import {
   writeAuditLog,
 } from './src/lib/fintech.ts';
 import { registerAdminFintechRoutes } from './src/server/adminFintechRoutes.ts';
+import { registerAiManagerRoutes } from './src/server/aiManagerRoutes.ts';
+import { dispatchAiEvent, startAiBackgroundWorker } from './src/lib/aiManager/engine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -584,6 +586,12 @@ async function startServer() {
           status: 'unread',
         })
         .returning({ id: contactMessages.id, createdAt: contactMessages.createdAt });
+      dispatchAiEvent(
+        'new_contact_message',
+        inserted.id,
+        `Nouveau message de contact : ${parsed.data.fullName} — ${parsed.data.subject}`,
+        { subject: parsed.data.subject, fullName: parsed.data.fullName }
+      );
       return res.status(201).json({
         id: inserted.id,
         message: 'Votre message a bien été enregistré. Notre équipe vous répondra prochainement.',
@@ -626,6 +634,13 @@ async function startServer() {
           kind: 'system',
         });
       }
+
+      dispatchAiEvent(
+        'new_service_request',
+        inserted.id,
+        `Nouvelle demande de devis (${referenceCode}) : ${parsed.data.fullName} — ${parsed.data.serviceType}`,
+        { referenceCode, serviceType: parsed.data.serviceType, company: parsed.data.company || '' }
+      );
 
       return res.status(201).json({
         id: inserted.id,
@@ -950,6 +965,13 @@ async function startServer() {
         metadata: { transactionReference, feeRateBps: feeCalc.feeRateBps },
       });
 
+      dispatchAiEvent(
+        'new_enrollment',
+        result.enrollment.id,
+        `Nouvelle inscription (${enrollmentNumber}) à « ${course.title} » (${amountDue.toLocaleString('fr-FR')} FCFA)`,
+        { enrollmentNumber, courseId: course.id, courseTitle: course.title, amountDue, transactionReference }
+      );
+
       return res.status(201).json({
         enrollment: result.enrollment,
         payment: result.payment,
@@ -1149,6 +1171,13 @@ async function startServer() {
         metadata: { transactionReference, feeRateBps: feeCalc.feeRateBps },
       });
 
+      dispatchAiEvent(
+        'new_order',
+        result.order.id,
+        `Nouvelle commande (${orderNumber}) — ${totalAmount.toLocaleString('fr-FR')} FCFA (${lineItems.length} article(s))`,
+        { orderNumber, totalAmount, itemCount: lineItems.length, transactionReference }
+      );
+
       return res.status(201).json({
         order: result.order,
         payment: result.payment,
@@ -1244,6 +1273,18 @@ async function startServer() {
           summary: `Justificatif soumis pour ${payment.transactionReference} (réf. client : ${parsed.data.clientProofReference})`,
           metadata: { clientProofReference: parsed.data.clientProofReference },
         });
+
+        dispatchAiEvent(
+          'new_payment_proof',
+          payment.id,
+          `Justificatif de paiement transmis pour ${payment.transactionReference} (réf. ${parsed.data.clientProofReference})`,
+          {
+            paymentId: payment.id,
+            transactionReference: payment.transactionReference,
+            clientProofReference: parsed.data.clientProofReference,
+            amount: payment.amount,
+          }
+        );
 
         return res.json({
           payment: updated,
@@ -2443,6 +2484,9 @@ async function startServer() {
   // Register modernized back-office fintech, fraud, fee, beneficiary, analytics & audit routes
   registerAdminFintechRoutes(app);
 
+  // Register LUDO AI MANAGER routes (admin control center, public client agent, learner tutor, cron tick)
+  registerAiManagerRoutes(app);
+
   // 404 for unknown API routes
   app.use('/api', (_req, res) => {
     return res.status(404).json({ error: 'Endpoint API introuvable.' });
@@ -2474,6 +2518,7 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Ludo_Consulting_Technolova server running on http://0.0.0.0:${PORT}`);
+    startAiBackgroundWorker();
   });
 }
 

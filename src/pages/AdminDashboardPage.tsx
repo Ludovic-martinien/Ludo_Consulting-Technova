@@ -34,6 +34,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   ShoppingCart,
+  Sparkles,
   Store,
   User,
   UserCheck,
@@ -55,6 +56,7 @@ import {
 } from '../components/admin/AdminOverviewView';
 import { AdminAnalyticsCenter } from '../components/admin/AdminAnalyticsCenter';
 import { AdminAiAssistantPanel } from '../components/admin/AdminAiAssistantPanel';
+import { AdminAiManagerPanel } from '../components/admin/AdminAiManagerPanel';
 import { AdminTransactionsPanel } from '../components/admin/AdminTransactionsPanel';
 import {
   AdminBeneficiariesPanel,
@@ -197,6 +199,10 @@ export function AdminDashboardPage() {
   } = useApp();
 
   const [section, setSection] = useState<AdminSectionKey>('overview');
+  const [aiManagerBadge, setAiManagerBadge] = useState<{
+    pendingApprovals: number;
+    unreadAlerts: number;
+  }>({ pendingApprovals: 0, unreadAlerts: 0 });
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [openGroups, setOpenGroups] = useState<Record<NavGroupKey, boolean>>({
@@ -377,7 +383,8 @@ export function AdminDashboardPage() {
           section === 'overview' ||
           section === 'analytics' ||
           section === 'reports' ||
-          section === 'ai'
+          section === 'ai' ||
+          section === 'ai_manager'
         ) {
           const [aData, nData] = await Promise.all([
             fetchAnalytics(),
@@ -385,6 +392,17 @@ export function AdminDashboardPage() {
           ]);
           setAnalytics(aData);
           setNotifications(nData);
+          apiFetch<{ kpis?: { pendingApprovals?: number; unreadNotifications?: number } }>(
+            '/api/admin/ai-manager/overview',
+            { requireAuth: true }
+          )
+            .then((aiOv) => {
+              setAiManagerBadge({
+                pendingApprovals: aiOv?.kpis?.pendingApprovals ?? 0,
+                unreadAlerts: aiOv?.kpis?.unreadNotifications ?? 0,
+              });
+            })
+            .catch(() => undefined);
         } else if (section === 'users' || section === 'clients') {
           const [cRows] = await Promise.all([
             apiFetch<AdminClientSummary[]>('/api/admin/clients', { requireAuth: true }),
@@ -733,7 +751,17 @@ export function AdminDashboardPage() {
           label: 'Analyses avancées',
           icon: <LineChart className="w-[17px] h-[17px]" />,
         },
-        { key: 'ai', label: 'Assistant IA', icon: <Bot className="w-[17px] h-[17px]" /> },
+        {
+          key: 'ai_manager',
+          label: 'LUDO AI Manager',
+          icon: <Sparkles className="w-[17px] h-[17px]" />,
+          badge:
+            aiManagerBadge.pendingApprovals + aiManagerBadge.unreadAlerts > 0
+              ? aiManagerBadge.pendingApprovals + aiManagerBadge.unreadAlerts
+              : undefined,
+          badgeTone: aiManagerBadge.pendingApprovals > 0 ? 'amber' : 'blue',
+        },
+        { key: 'ai', label: 'Assistant IA rapide', icon: <Bot className="w-[17px] h-[17px]" /> },
       ],
     },
     {
@@ -1902,6 +1930,15 @@ export function AdminDashboardPage() {
                         onRefresh={() => loadSection({ silent: true })}
                         onNavigateBeneficiaries={() => handleSelectSection('beneficiaries')}
                         showToast={showToast}
+                      />
+                    )}
+
+                    {/* 2B. LUDO AI MANAGER — CENTRE DE CONTRÔLE MULTI-AGENTS */}
+                    {section === 'ai_manager' && (
+                      <AdminAiManagerPanel
+                        apiFetch={apiFetch}
+                        showToast={showToast}
+                        onBadgesChange={setAiManagerBadge}
                       />
                     )}
 

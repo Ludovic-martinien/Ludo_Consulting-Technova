@@ -5,6 +5,7 @@ import {
   Check,
   Download,
   FileText,
+  GraduationCap,
   Lock,
   LogOut,
   Shield,
@@ -13,6 +14,7 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { LudoAcademyTutorPanel } from '../components/LudoAcademyTutorPanel';
 import {
   enrollmentStatusLabel,
   formatDate,
@@ -47,7 +49,7 @@ interface DashboardPayload {
   };
 }
 
-type TabKey = 'enrollments' | 'orders' | 'quotes' | 'notifications' | 'profile';
+type TabKey = 'enrollments' | 'ai_tutor' | 'orders' | 'quotes' | 'notifications' | 'profile';
 
 export function ClientSpacePage() {
   const {
@@ -222,6 +224,11 @@ export function ClientSpacePage() {
       label: lang === 'fr' ? 'Formations' : 'Courses',
       count: data?.enrollments.length,
       icon: <BookOpen className="w-4 h-4" />,
+    },
+    {
+      key: 'ai_tutor',
+      label: lang === 'fr' ? 'Assistant IA Academy' : 'AI Academy Tutor',
+      icon: <GraduationCap className="w-4 h-4" />,
     },
     {
       key: 'orders',
@@ -767,6 +774,15 @@ export function ClientSpacePage() {
                   </ul>
                 )}
               </div>
+            )}
+
+            {/* TAB: LUDO AI ACADEMY TUTOR */}
+            {tab === 'ai_tutor' && (
+              <LudoAcademyTutorPanel
+                enrollments={data?.enrollments || []}
+                apiFetch={apiFetch}
+                showToast={showToast}
+              />
             )}
 
             {/* TAB: PROFILE */}
