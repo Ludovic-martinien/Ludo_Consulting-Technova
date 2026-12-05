@@ -452,7 +452,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           if (!active || redirectHandledRef.current) return;
           redirectHandledRef.current = true;
           clearPendingRedirect();
-          const mapped = classifyFirebaseAuthError(err, langRef.current, 'redirect-callback');
+          const mapped = classifyFirebaseAuthError(err, langRef.current, 'redirect-callback', {
+            projectId: firebaseConfigStatus.projectId,
+            authDomain: firebaseConfigStatus.authDomain,
+          });
           logAuthError('redirect-callback', err, mapped);
           if (!mapped.isSilentCancel) {
             setAuthError(mapped);
@@ -502,8 +505,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       // Synchronous pre-checks BEFORE any await (preserves browser user-gesture activation!)
       if (!firebaseConfigStatus.isValid) {
-        const missingErr = buildMissingConfigError(firebaseConfigStatus.missingKeys, currentLang);
-        logAuthError('config', firebaseConfigStatus, missingErr);
+        const missingErr = buildMissingConfigError(firebaseConfigStatus.missingKeys, currentLang, {
+          isMixedProject: firebaseConfigStatus.isMixedProject,
+          mismatchReason: firebaseConfigStatus.mismatchReason,
+        });
+        logAuthError('config', {
+          source: firebaseConfigStatus.source,
+          projectId: firebaseConfigStatus.projectId,
+          missingKeys: firebaseConfigStatus.missingKeys,
+          isMixedProject: firebaseConfigStatus.isMixedProject,
+        }, missingErr);
         setAuthError(missingErr);
         showToast(missingErr.message, 'error');
         return null;
@@ -574,7 +585,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return res.profile;
       } catch (err) {
         const stage = mode === 'redirect' ? 'redirect-start' : 'popup';
-        const mapped = classifyFirebaseAuthError(err, currentLang, stage);
+        const runtimeMeta = {
+          projectId: firebaseConfigStatus.projectId,
+          authDomain: firebaseConfigStatus.authDomain,
+        };
+        const mapped = classifyFirebaseAuthError(err, currentLang, stage, runtimeMeta);
         logAuthError(stage, err, mapped);
 
         // Automatic fallback to signInWithRedirect ONLY when popup is genuinely blocked/unsupported
@@ -601,7 +616,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             const redirectMapped = classifyFirebaseAuthError(
               redirectErr,
               currentLang,
-              'redirect-start'
+              'redirect-start',
+              runtimeMeta
             );
             logAuthError('redirect-fallback-start', redirectErr, redirectMapped);
             setAuthError(redirectMapped);

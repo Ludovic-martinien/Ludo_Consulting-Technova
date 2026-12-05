@@ -166,14 +166,25 @@ function getCurrentHostname(): string {
   return window.location.hostname || 'ce domaine';
 }
 
+export interface FirebaseRuntimeMeta {
+  projectId?: string;
+  authDomain?: string;
+}
+
 export function classifyFirebaseAuthError(
   err: unknown,
   lang: Lang = 'fr',
-  context: 'popup' | 'redirect-start' | 'redirect-callback' = 'popup'
+  context: 'popup' | 'redirect-start' | 'redirect-callback' = 'popup',
+  meta?: FirebaseRuntimeMeta
 ): AuthDiagnosticError {
   const code = extractRawCode(err);
   const host = getCurrentHostname();
   const isFr = lang === 'fr';
+  const activeProjectSuffix = meta?.projectId
+    ? isFr
+      ? ` (projet Firebase actif : ${meta.projectId})`
+      : ` (active Firebase project: ${meta.projectId})`
+    : '';
 
   switch (code) {
     case 'auth/popup-closed-by-user':
@@ -245,11 +256,11 @@ export function classifyFirebaseAuthError(
         category: 'domain',
         title: isFr ? 'Domaine non autorisé pour Google' : 'Unauthorized OAuth domain',
         message: isFr
-          ? `Le domaine « ${host} » n’est pas encore autorisé dans Firebase Authentication.`
-          : `The domain “${host}” is not yet authorized in Firebase Authentication.`,
+          ? `Le domaine « ${host} » n’est pas autorisé dans Firebase Authentication${activeProjectSuffix}.`
+          : `The domain “${host}” is not authorized in Firebase Authentication${activeProjectSuffix}.`,
         hint: isFr
-          ? `Action requise par l’administrateur : ajoutez « ${host} » dans Firebase Console → Authentication → Settings → Authorized domains.`
-          : `Admin action required: add “${host}” in Firebase Console → Authentication → Settings → Authorized domains.`,
+          ? `Ajoutez « ${host} » dans Firebase Console → Authentication → Settings → Authorized domains du projet ${meta?.projectId || 'actif'}, ou configurez toutes les variables VITE_FIREBASE_* de votre projet de production sur Vercel.`
+          : `Add “${host}” in Firebase Console → Authentication → Settings → Authorized domains for project ${meta?.projectId || 'active'}, or set all VITE_FIREBASE_* variables for your production project on Vercel.`,
         isSilentCancel: false,
         shouldFallbackToRedirect: false,
         offerRedirectOption: false,
@@ -262,11 +273,11 @@ export function classifyFirebaseAuthError(
         category: 'provider',
         title: isFr ? 'Fournisseur Google désactivé' : 'Google provider disabled',
         message: isFr
-          ? 'La connexion via Google n’est pas activée sur ce projet Firebase.'
-          : 'Google sign-in is not enabled on this Firebase project.',
+          ? `La connexion via Google n’est pas activée sur ce projet Firebase${activeProjectSuffix}.`
+          : `Google sign-in is not enabled on this Firebase project${activeProjectSuffix}.`,
         hint: isFr
-          ? 'Activez Google dans Firebase Console → Authentication → Sign-in method.'
-          : 'Enable Google in Firebase Console → Authentication → Sign-in method.',
+          ? `Activez Google dans Firebase Console → Authentication → Sign-in method${activeProjectSuffix}.`
+          : `Enable Google in Firebase Console → Authentication → Sign-in method${activeProjectSuffix}.`,
         isSilentCancel: false,
         shouldFallbackToRedirect: false,
         offerRedirectOption: false,
@@ -508,8 +519,44 @@ export function buildEmptyRedirectResultError(lang: Lang = 'fr'): AuthDiagnostic
   };
 }
 
-export function buildMissingConfigError(missingKeys: string[], lang: Lang = 'fr'): AuthDiagnosticError {
+export function buildMissingConfigError(
+  missingKeys: string[],
+  lang: Lang = 'fr',
+  opts?: { isMixedProject?: boolean; mismatchReason?: string }
+): AuthDiagnosticError {
   const isFr = lang === 'fr';
+  if (opts?.mismatchReason) {
+    return {
+      code: 'config/project-mismatch',
+      category: 'config',
+      title: isFr ? 'Identifiants Firebase incohérents' : 'Mismatched Firebase credentials',
+      message: opts.mismatchReason,
+      hint: isFr
+        ? 'Ne mélangez pas les variables de deux projets Firebase différents. Renseignez toutes les variables VITE_FIREBASE_* issues du même projet sur Vercel puis redéployez.'
+        : 'Do not mix variables from two different Firebase projects. Set all VITE_FIREBASE_* variables from the same project on Vercel and redeploy.',
+      isSilentCancel: false,
+      shouldFallbackToRedirect: false,
+      offerRedirectOption: false,
+      retryable: false,
+    };
+  }
+  if (opts?.isMixedProject) {
+    return {
+      code: 'config/project-mismatch',
+      category: 'config',
+      title: isFr ? 'Configuration du projet Firebase incomplète' : 'Incomplete Firebase project override',
+      message: isFr
+        ? `Vous ciblez un autre projet Firebase sans fournir toutes ses variables : ${missingKeys.join(', ')}.`
+        : `You are overriding the Firebase project without providing all its variables: ${missingKeys.join(', ')}.`,
+      hint: isFr
+        ? 'Pour éviter tout mélange entre deux projets Firebase, définissez toutes ces variables VITE_FIREBASE_* dans Vercel puis relancez un déploiement.'
+        : 'To prevent mixing two Firebase projects, define all of these VITE_FIREBASE_* variables in Vercel and redeploy.',
+      isSilentCancel: false,
+      shouldFallbackToRedirect: false,
+      offerRedirectOption: false,
+      retryable: false,
+    };
+  }
   return {
     code: 'config/missing',
     category: 'config',
