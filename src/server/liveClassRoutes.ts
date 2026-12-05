@@ -62,6 +62,7 @@ import {
   verifyLiveRoomToken,
   type LiveRoomTokenPayload,
 } from '../lib/liveClass/security.ts';
+import { registerLiveCourseRosterRoutes } from './liveCourseRosterRoutes.ts';
 import type {
   LiveDocumentItem,
   LiveMessageItem,
@@ -309,10 +310,14 @@ async function buildSessionSummaries(
       isRecording: session.isRecording,
       recordingConsentNotice: session.recordingConsentNotice,
       muteOnEntry: session.muteOnEntry,
+      allowMic: session.allowMic,
+      allowCamera: session.allowCamera,
+      allowLearnerScreenShare: session.allowLearnerScreenShare,
       chatEnabled: session.chatEnabled,
       qaEnabled: session.qaEnabled,
       whiteboardEnabled: session.whiteboardEnabled,
       allowLearnerWhiteboard: session.allowLearnerWhiteboard,
+      invitedUserIds: Array.isArray(session.invitedUserIds) ? session.invitedUserIds : null,
       activeDocumentId: session.activeDocumentId ?? null,
       earlyJoinMinutes: session.earlyJoinMinutes,
       maxParticipants: session.maxParticipants,
@@ -472,11 +477,17 @@ const createSessionSchema = z.object({
   teacherId: z.number().int().positive().optional(),
   title: z.string().trim().min(3, 'Le titre doit contenir au moins 3 caractères.').max(180),
   description: z.string().trim().max(2000).optional().default(''),
-  scheduledStartAt: z.string().min(10, 'Date et heure requises.'),
+  scheduledStartAt: z.string().optional(),
   durationMinutes: z.number().int().min(15).max(480).optional().default(90),
   earlyJoinMinutes: z.number().int().min(0).max(120).optional().default(15),
   maxParticipants: z.number().int().min(2).max(500).optional().default(50),
+  startImmediately: z.boolean().optional().default(false),
+  restrictToSelected: z.boolean().optional().default(false),
+  selectedUserIds: z.array(z.number().int().positive()).max(500).optional(),
   muteOnEntry: z.boolean().optional().default(true),
+  allowMic: z.boolean().optional().default(true),
+  allowCamera: z.boolean().optional().default(true),
+  allowLearnerScreenShare: z.boolean().optional().default(false),
   chatEnabled: z.boolean().optional().default(true),
   qaEnabled: z.boolean().optional().default(true),
   whiteboardEnabled: z.boolean().optional().default(true),
@@ -578,6 +589,7 @@ const aiGuardAskSchema = z.object({
 
 export function registerLiveClassRoutes(app: Express): void {
   ensureLiveStorageDirs();
+  registerLiveCourseRosterRoutes(app);
 
   const joinLimiter = createRateLimiter({
     windowMs: 60_000,
@@ -706,8 +718,16 @@ export function registerLiveClassRoutes(app: Express): void {
           else if (p.isKicked && !p.kickedUntil) excludedSet.add(p.sessionId);
         }
 
+        const visibleRawSessions = rawSessions.filter((r) => {
+          const role = roleMap.get(r.session.id) || 'student';
+          if (role === 'admin' || role === 'teacher' || role === 'guest') return true;
+          const invited = Array.isArray(r.session.invitedUserIds) ? r.session.invitedUserIds : null;
+          if (invited && invited.length > 0 && !invited.includes(actor.id)) return false;
+          return true;
+        });
+
         sessions = await buildSessionSummaries(
-          rawSessions,
+          visibleRawSessions,
           roleMap,
           excludedSet,
           actor.role === 'admin'
@@ -749,10 +769,23 @@ export function registerLiveClassRoutes(app: Express): void {
         }));
       }
 
-      const [unreadRow] = await db
-        .select({ cnt: sql<number>`count(*)::int` })
-        .from(notifications)
-        .where(and(eq(notifications.userId, actor.id), eq(notifications.isRead, false)));
+      const [unreadRow, liveNotifRows] = await Promise.all([
+        db
+          .select({ cnt: sql<number>`count(*)::int` })
+          .from(notifications)
+          .where(and(eq(notifications.userId, actor.id), eq(notifications.isRead, false))),
+        db
+          .select()
+          .from(notifications)
+          .where(
+            and(
+              eq(notifications.userId, actor.id),
+              sql`${notifications.actionUrl} LIKE '/live/salle/%'`
+            )
+          )
+          .orderBy(desc(notifications.createdAt))
+          .limit(6),
+      ]);
 
       return res.json({
         authorizedCourses,
@@ -762,7 +795,16 @@ export function registerLiveClassRoutes(app: Express): void {
         upcoming: sessions.filter((s) => s.status === 'scheduled'),
         ended: sessions.filter((s) => s.status === 'ended' || s.status === 'cancelled'),
         recordings,
-        unreadNotifications: Number(unreadRow?.cnt || 0),
+        unreadNotifications: Number(unreadRow[0]?.cnt || 0),
+        liveNotifications: liveNotifRows.map((n) => ({
+          id: n.id,
+          title: n.title,
+          message: n.message,
+          actionUrl: n.actionUrl || '',
+          actionLabel: n.actionLabel || 'Rejoindre le direct',
+          isRead: n.isRead,
+          createdAt: n.createdAt.toISOString(),
+        })),
         canTeach:
           actor.role === 'admin' ||
           actor.role === 'instructor' ||
@@ -2548,16 +2590,84 @@ export function registerLiveClassRoutes(app: Express): void {
         });
       }
 
-      const startDate = new Date(d.scheduledStartAt);
+      const now = new Date();
+      const startDate = d.startImmediately
+        ? now
+        : d.scheduledStartAt
+          ? new Date(d.scheduledStartAt)
+          : new Date(NaN);
       if (Number.isNaN(startDate.getTime())) {
-        return res.status(400).json({ error: 'Format de date/heure invalide.' });
+        return res.status(400).json({ error: 'Date et heure de début valides requises.' });
       }
       const endDate = new Date(startDate.getTime() + d.durationMinutes * 60_000);
+
+      // Strict server-side participant validation: NEVER allow adding a user without valid paid enrollment!
+      let validatedSelectedIds: number[] | null = null;
+      if (Array.isArray(d.selectedUserIds)) {
+        const uniqueRequested = Array.from(new Set(d.selectedUserIds));
+        if (uniqueRequested.length > 0) {
+          const validEnrolledRows = await db
+            .select({ userId: enrollments.userId })
+            .from(enrollments)
+            .where(
+              and(
+                eq(enrollments.courseId, d.courseId),
+                inArray(enrollments.userId, uniqueRequested),
+                eq(enrollments.paymentStatus, 'paid'),
+                inArray(enrollments.enrollmentStatus, ['active', 'completed'])
+              )
+            );
+          const validSet = new Set(validEnrolledRows.map((r) => r.userId));
+          const unauthorizedIds = uniqueRequested.filter((uid) => !validSet.has(uid));
+          if (unauthorizedIds.length > 0) {
+            await db
+              .insert(liveAccessLogs)
+              .values({
+                courseId: d.courseId,
+                requestedCode: `INVITE-CHECK-${d.courseId}`,
+                userId: actor.id,
+                userEmail: actor.email,
+                roleAtAttempt: actor.role,
+                decision: 'denied',
+                reasonCode: 'NOT_ENROLLED',
+                ipAddress: getClientIp(req),
+                userAgent: `unauthorized_ids:${unauthorizedIds.slice(0, 10).join(',')}`,
+              })
+              .catch(() => {});
+            return res.status(403).json({
+              error:
+                "Ajout interdit : un ou plusieurs utilisateurs sélectionnés ne disposent pas d'une inscription active et validée à cette formation.",
+            });
+          }
+          validatedSelectedIds = uniqueRequested;
+        } else if (d.restrictToSelected) {
+          return res.status(400).json({
+            error:
+              'Sélectionnez au moins un apprenant inscrit ou désactivez la restriction aux participants sélectionnés.',
+          });
+        } else {
+          validatedSelectedIds = [];
+        }
+      }
 
       const room = await getOrCreateRoomForCourse(d.courseId, actor.id);
       if (!room) return res.status(404).json({ error: 'Formation introuvable.' });
 
       const teacherId = actor.role === 'admin' && d.teacherId ? d.teacherId : actor.id;
+      const [teacherProfile] = await db
+        .select({ fullName: profiles.fullName, email: profiles.email })
+        .from(profiles)
+        .where(eq(profiles.id, teacherId))
+        .limit(1);
+      const teacherDisplayName =
+        teacherProfile?.fullName || teacherProfile?.email || actor.fullName || actor.email;
+
+      const invitedSubsetToPersist =
+        d.restrictToSelected && validatedSelectedIds && validatedSelectedIds.length > 0
+          ? validatedSelectedIds
+          : null;
+
+      const effectiveMuteOnEntry = !d.allowMic ? true : d.muteOnEntry;
 
       const [created] = await db
         .insert(liveSessions)
@@ -2571,14 +2681,19 @@ export function registerLiveClassRoutes(app: Express): void {
           scheduledStartAt: startDate,
           durationMinutes: d.durationMinutes,
           scheduledEndAt: endDate,
-          status: 'scheduled',
+          actualStartedAt: d.startImmediately ? now : null,
+          status: d.startImmediately ? 'live' : 'scheduled',
           earlyJoinMinutes: d.earlyJoinMinutes,
           maxParticipants: d.maxParticipants,
-          muteOnEntry: d.muteOnEntry,
+          muteOnEntry: effectiveMuteOnEntry,
+          allowMic: d.allowMic,
+          allowCamera: d.allowCamera,
+          allowLearnerScreenShare: d.allowLearnerScreenShare,
           chatEnabled: d.chatEnabled,
           qaEnabled: d.qaEnabled,
           whiteboardEnabled: d.whiteboardEnabled,
           allowLearnerWhiteboard: d.allowLearnerWhiteboard,
+          invitedUserIds: invitedSubsetToPersist,
           recordingConsentNotice:
             d.recordingConsentNotice ||
             'Cette session peut être enregistrée à des fins pédagogiques uniquement avec le consentement des participants.',
@@ -2591,35 +2706,62 @@ export function registerLiveClassRoutes(app: Express): void {
         .from(courses)
         .where(eq(courses.id, d.courseId))
         .limit(1);
+      const courseTitle = courseRow?.title || 'LUDO ACADEMY';
+      const joinPath = `/live/salle/${encodeURIComponent(created.sessionCode)}`;
 
       const startLabel = startDate.toLocaleString('fr-FR', {
         dateStyle: 'medium',
         timeStyle: 'short',
       });
+
       const recipientIds = await notifyCourseLiveRecipients({
         courseId: d.courseId,
         sessionId: created.id,
-        title: `Nouveau cours en direct programmé — ${courseRow?.title || 'Academy'}`,
-        message: `« ${created.title} » aura lieu le ${startLabel} (${d.durationMinutes} min).`,
+        title: d.startImmediately
+          ? `Cours en direct démarré — ${courseTitle}`
+          : `Nouveau cours en direct programmé — ${courseTitle}`,
+        message: d.startImmediately
+          ? `Formation : ${courseTitle} · Cours : « ${created.title} » · Enseignant : ${teacherDisplayName}. La salle virtuelle est ouverte maintenant.`
+          : `Formation : ${courseTitle} · Cours : « ${created.title} » · Enseignant : ${teacherDisplayName} · Prévu le ${startLabel} (${d.durationMinutes} min).`,
         excludeUserId: actor.id,
+        onlyUserIds: validatedSelectedIds !== null ? validatedSelectedIds : null,
+        actionUrl: joinPath,
+        actionLabel: d.startImmediately ? 'Rejoindre le direct' : 'Voir la salle',
       });
-      liveHub.notifyUsersRealtime(recipientIds, 'live:session_scheduled', {
-        sessionCode: created.sessionCode,
-        title: created.title,
-        courseTitle: courseRow?.title || '',
-        scheduledStartAt: created.scheduledStartAt.toISOString(),
-      });
+
+      liveHub.notifyUsersRealtime(
+        recipientIds,
+        d.startImmediately ? 'live:session_started' : 'live:session_scheduled',
+        {
+          sessionId: created.id,
+          sessionCode: created.sessionCode,
+          title: created.title,
+          courseTitle,
+          teacherName: teacherDisplayName,
+          scheduledStartAt: created.scheduledStartAt.toISOString(),
+          actionUrl: joinPath,
+        }
+      );
 
       await writeAuditLog({
         req,
-        action: 'live.session_created',
+        action: d.startImmediately ? 'live.session_started_immediate' : 'live.session_created',
         entityType: 'live_session',
         entityId: created.id,
-        summary: `Programmation session « ${created.title} » (${created.sessionCode}) pour ${courseRow?.title || `cours #${d.courseId}`}`,
+        summary: `${d.startImmediately ? 'Lancement immédiat' : 'Programmation'} session « ${created.title} » (${created.sessionCode}) pour ${courseTitle} — ${recipientIds.length} notification(s) envoyée(s)`,
+        metadata: {
+          courseId: d.courseId,
+          restrictedSubset: Boolean(invitedSubsetToPersist),
+          notifiedCount: recipientIds.length,
+        },
         severity: 'info',
       });
 
-      return res.status(201).json(created);
+      return res.status(201).json({
+        ...created,
+        notifiedCount: recipientIds.length,
+        joinUrl: joinPath,
+      });
     } catch (error) {
       console.error('POST /api/live/sessions error:', error);
       return res.status(500).json({ error: 'Impossible de programmer cette visioconférence.' });
@@ -2719,19 +2861,31 @@ export function registerLiveClassRoutes(app: Express): void {
       .where(eq(courses.id, existing.courseId))
       .limit(1);
 
+    const joinPath = `/live/salle/${encodeURIComponent(updated.sessionCode)}`;
+    const courseTitle = courseRow?.title || 'LUDO ACADEMY';
+    const teacherName = actor.fullName || actor.email;
+    const restrictedList =
+      Array.isArray(existing.invitedUserIds) && existing.invitedUserIds.length > 0
+        ? existing.invitedUserIds
+        : null;
+
     const recipientIds = await notifyCourseLiveRecipients({
       courseId: existing.courseId,
       sessionId: id,
-      title: `Cours en direct démarré — ${courseRow?.title || 'Academy'}`,
-      message: `${actor.fullName || 'Votre enseignant'} a démarré « ${existing.title} ». Rejoignez la salle dès maintenant.`,
+      title: `Cours en direct démarré — ${courseTitle}`,
+      message: `Formation : ${courseTitle} · Cours : « ${existing.title} » · Enseignant : ${teacherName}. La salle virtuelle est ouverte maintenant.`,
       excludeUserId: actor.id,
+      onlyUserIds: restrictedList,
+      actionUrl: joinPath,
+      actionLabel: 'Rejoindre le direct',
     });
     liveHub.notifyUsersRealtime(recipientIds, 'live:session_started', {
       sessionId: id,
       sessionCode: updated.sessionCode,
       title: updated.title,
-      courseTitle: courseRow?.title || '',
-      teacherName: actor.fullName || actor.email,
+      courseTitle,
+      teacherName,
+      actionUrl: joinPath,
     });
 
     liveHub.broadcastToSession(id, {

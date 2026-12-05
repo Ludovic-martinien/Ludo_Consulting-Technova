@@ -306,6 +306,8 @@ export interface NotificationRecord {
   title: string;
   message: string;
   kind: 'enrollment' | 'order' | 'payment' | 'system';
+  actionUrl?: string | null;
+  actionLabel?: string | null;
   isRead: boolean;
   createdAt: string;
 }

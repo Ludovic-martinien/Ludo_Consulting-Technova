@@ -734,6 +734,27 @@ class LudoLiveHub {
     return map ? Array.from(map.keys()) : [];
   }
 
+  isUserOnline(userId: number): boolean {
+    const streams = this.userStreams.get(userId);
+    if (streams && streams.size > 0) {
+      for (const s of streams) {
+        if (!s.writableEnded) return true;
+      }
+    }
+    for (const peers of this.rooms.values()) {
+      if (peers.has(userId)) return true;
+    }
+    return false;
+  }
+
+  getActiveSessionIdForUser(userId: number, candidateSessionIds: number[]): number | null {
+    for (const sid of candidateSessionIds) {
+      const peers = this.rooms.get(sid);
+      if (peers && peers.has(userId)) return sid;
+    }
+    return null;
+  }
+
   async getSessionParticipants(sessionId: number): Promise<LiveParticipantItem[]> {
     const rows = await db
       .select({

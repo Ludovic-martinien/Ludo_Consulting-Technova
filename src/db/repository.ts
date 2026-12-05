@@ -121,13 +121,21 @@ export async function createUserNotification(params: {
   title: string;
   message: string;
   kind?: 'enrollment' | 'order' | 'payment' | 'system';
+  actionUrl?: string;
+  actionLabel?: string;
 }) {
   try {
+    const safeUrl =
+      params.actionUrl && params.actionUrl.startsWith('/') && !params.actionUrl.startsWith('//')
+        ? params.actionUrl.slice(0, 240)
+        : '';
     await db.insert(notifications).values({
       userId: params.userId,
       title: params.title,
       message: params.message,
       kind: params.kind || 'system',
+      actionUrl: safeUrl,
+      actionLabel: safeUrl && params.actionLabel ? params.actionLabel.slice(0, 80) : '',
     });
   } catch (error) {
     console.error('Failed to insert notification:', error);

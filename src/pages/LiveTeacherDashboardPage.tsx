@@ -25,6 +25,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { downloadCsv } from '../lib/adminCsv';
 import { formatDateTime } from '../lib/format';
+import { LiveCourseLauncher } from '../components/live/LiveCourseLauncher';
 import type {
   LiveIncidentItem,
   LiveRecordingItem,
@@ -63,7 +64,7 @@ interface AttendanceRecord {
   disconnectReason: string;
 }
 
-type TeacherTab = 'sessions' | 'recordings' | 'incidents';
+type TeacherTab = 'launcher' | 'sessions' | 'recordings' | 'incidents';
 
 function defaultStartInputValue(): string {
   const d = new Date(Date.now() + 30 * 60_000);
@@ -104,7 +105,8 @@ export function LiveTeacherDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [forbiddenMessage, setForbiddenMessage] = useState<string | null>(null);
-  const [tab, setTab] = useState<TeacherTab>('sessions');
+  const [tab, setTab] = useState<TeacherTab>('launcher');
+  const [launcherCourseId, setLauncherCourseId] = useState<number | null>(null);
   const [courseFilter, setCourseFilter] = useState<number | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'live' | 'scheduled' | 'ended'>('all');
 
@@ -611,12 +613,19 @@ export function LiveTeacherDashboardPage() {
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {data!.assignedCourses.map((c) => {
-                const active = courseFilter === c.courseId;
+                const active =
+                  tab === 'launcher' ? launcherCourseId === c.courseId : courseFilter === c.courseId;
                 return (
                   <button
                     key={c.courseId}
                     type="button"
-                    onClick={() => setCourseFilter(active ? 'all' : c.courseId)}
+                    onClick={() => {
+                      if (tab === 'launcher') {
+                        setLauncherCourseId(c.courseId);
+                      } else {
+                        setCourseFilter(active ? 'all' : c.courseId);
+                      }
+                    }}
                     className={`text-left bg-white rounded-xl p-4 border transition-all cursor-pointer ${
                       active
                         ? 'border-[#2563EB] ring-2 ring-[#2563EB]/15'
@@ -647,6 +656,11 @@ export function LiveTeacherDashboardPage() {
           <div className="flex flex-wrap items-center gap-2">
             {(
               [
+                {
+                  key: 'launcher',
+                  label: 'Rechercher & lancer',
+                  count: data?.assignedCourses.length || 0,
+                },
                 { key: 'sessions', label: 'Sessions en direct', count: data?.sessions.length || 0 },
                 {
                   key: 'recordings',
@@ -706,6 +720,20 @@ export function LiveTeacherDashboardPage() {
             </div>
           )}
         </div>
+
+        {/* LAUNCHER TAB — 4-ZONE INTERACTIVE COURSE SEARCH, ROSTER & LAUNCH */}
+        {tab === 'launcher' && (
+          <LiveCourseLauncher
+            apiFetch={apiFetch}
+            showToast={showToast}
+            onNavigate={navigate}
+            onSessionCreated={() => void loadDashboard(true)}
+            isAdmin={profile?.role === 'admin'}
+            currentUserName={profile?.fullName || profile?.email || ''}
+            variant="page"
+            initialCourseId={launcherCourseId}
+          />
+        )}
 
         {/* SESSIONS TAB */}
         {tab === 'sessions' && (

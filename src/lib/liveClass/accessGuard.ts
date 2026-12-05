@@ -24,13 +24,8 @@ import type {
   LiveSessionStatus,
 } from './types.ts';
 
-export const STANDARD_UNAUTHORIZED_MESSAGE = `Accès non autorisé à cette salle.
-
-Cette visioconférence est réservée aux apprenants inscrits à la formation concernée.
-
-Votre compte ne possède actuellement pas les autorisations nécessaires pour rejoindre cette session.
-
-Pour toute assistance, veuillez contacter notre équipe LUDO_CONSULTING.`;
+export const STANDARD_UNAUTHORIZED_MESSAGE =
+  "Accès refusé : vous n'êtes pas inscrit à cette formation ou votre inscription n'est plus active. Consultez vos formations pour découvrir les cours auxquels vous avez accès.";
 
 export interface LiveActor {
   id: number;
@@ -388,6 +383,8 @@ export function buildInstantAiGuardMessage(params: {
         : 'bientôt';
       return `${greeting} Vous avez été temporairement exclu(e) de cette session par l’équipe pédagogique (retour possible vers ${untilStr}). Merci de respecter la charte de bonne conduite de la salle.`;
     }
+    case 'NOT_INVITED':
+      return `${greeting} Vous êtes bien inscrit(e) à cette formation, mais cette séance en petit groupe est actuellement limitée aux apprenants sélectionnés par l’enseignant. Contactez votre formateur pour y être ajouté(e).`;
     case 'USER_EXPELLED':
     case 'USER_BANNED':
       return `${greeting} L’accès à cette salle vous a été retiré par un modérateur suite à un incident journalisé. Si vous pensez qu’il s’agit d’une erreur, contactez l’administration LUDO_CONSULTING.`;
@@ -793,8 +790,19 @@ export async function evaluateLiveSessionAccess(params: {
       );
 
       if (activePaid) {
-        grantReason = 'GRANTED_ENROLLED_STUDENT';
-        roomRole = 'student';
+        const invitedSubset = Array.isArray(session.invitedUserIds) ? session.invitedUserIds : null;
+        const restrictedAndNotInvited =
+          invitedSubset !== null &&
+          invitedSubset.length > 0 &&
+          !invitedSubset.includes(effectiveUser.id) &&
+          !invitation;
+
+        if (restrictedAndNotInvited) {
+          denyReason = 'NOT_INVITED';
+        } else {
+          grantReason = 'GRANTED_ENROLLED_STUDENT';
+          roomRole = 'student';
+        }
       } else if (invitation) {
         grantReason = 'GRANTED_INVITATION';
         roomRole =
@@ -853,7 +861,10 @@ export async function evaluateLiveSessionAccess(params: {
     return {
       allowed: false,
       reasonCode: finalReason,
-      standardMessage: STANDARD_UNAUTHORIZED_MESSAGE,
+      standardMessage:
+        finalReason === 'NOT_INVITED'
+          ? "Accès refusé : cette séance est limitée aux apprenants sélectionnés par l'enseignant."
+          : STANDARD_UNAUTHORIZED_MESSAGE,
       aiGuardMessage,
       courseTitlePublic: course.title,
       authorizedCourses,
@@ -1142,6 +1153,9 @@ export async function notifyCourseLiveRecipients(params: {
   title: string;
   message: string;
   excludeUserId?: number;
+  onlyUserIds?: number[] | null;
+  actionUrl?: string;
+  actionLabel?: string;
 }): Promise<number[]> {
   const recipientIds = new Set<number>();
 
@@ -1155,7 +1169,19 @@ export async function notifyCourseLiveRecipients(params: {
         eq(enrollments.paymentStatus, 'paid')
       )
     );
-  for (const r of enrolled) recipientIds.add(r.userId);
+
+  const validEnrolledSet = new Set(enrolled.map((r) => r.userId));
+
+  if (Array.isArray(params.onlyUserIds)) {
+    // Strictly intersect with REAL validated paid enrollments so non-enrolled users NEVER receive an invitation!
+    for (const uid of params.onlyUserIds) {
+      if (validEnrolledSet.has(uid)) {
+        recipientIds.add(uid);
+      }
+    }
+  } else {
+    for (const uid of validEnrolledSet) recipientIds.add(uid);
+  }
 
   const teachers = await db
     .select({ teacherId: teacherAssignments.teacherId })
@@ -1163,21 +1189,23 @@ export async function notifyCourseLiveRecipients(params: {
     .where(and(eq(teacherAssignments.courseId, params.courseId), eq(teacherAssignments.isActive, true)));
   for (const t of teachers) recipientIds.add(t.teacherId);
 
-  const invitees = await db
-    .select({ userId: liveInvitations.userId })
-    .from(liveInvitations)
-    .where(
-      and(
-        eq(liveInvitations.courseId, params.courseId),
-        eq(liveInvitations.isRevoked, false),
-        gt(liveInvitations.expiresAt, new Date()),
-        params.sessionId
-          ? or(isNull(liveInvitations.sessionId), eq(liveInvitations.sessionId, params.sessionId))
-          : sql`true`
-      )
-    );
-  for (const inv of invitees) {
-    if (inv.userId) recipientIds.add(inv.userId);
+  if (!Array.isArray(params.onlyUserIds)) {
+    const invitees = await db
+      .select({ userId: liveInvitations.userId })
+      .from(liveInvitations)
+      .where(
+        and(
+          eq(liveInvitations.courseId, params.courseId),
+          eq(liveInvitations.isRevoked, false),
+          gt(liveInvitations.expiresAt, new Date()),
+          params.sessionId
+            ? or(isNull(liveInvitations.sessionId), eq(liveInvitations.sessionId, params.sessionId))
+            : sql`true`
+        )
+      );
+    for (const inv of invitees) {
+      if (inv.userId) recipientIds.add(inv.userId);
+    }
   }
 
   if (params.excludeUserId) {
@@ -1192,6 +1220,8 @@ export async function notifyCourseLiveRecipients(params: {
         title: params.title,
         message: params.message,
         kind: 'enrollment',
+        actionUrl: params.actionUrl,
+        actionLabel: params.actionLabel,
       }).catch(() => {})
     )
   );

@@ -425,6 +425,8 @@ export const notifications = pgTable(
     title: text('title').notNull(),
     message: text('message').notNull(),
     kind: text('kind').notNull().default('system'), // enrollment | order | payment | system
+    actionUrl: text('action_url').default(''),
+    actionLabel: text('action_label').default(''),
     isRead: boolean('is_read').notNull().default(false),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
@@ -1035,10 +1037,14 @@ export const liveSessions = pgTable(
         'Cette session peut être enregistrée à des fins pédagogiques uniquement avec le consentement des participants.'
       ),
     muteOnEntry: boolean('mute_on_entry').notNull().default(true),
+    allowMic: boolean('allow_mic').notNull().default(true),
+    allowCamera: boolean('allow_camera').notNull().default(true),
+    allowLearnerScreenShare: boolean('allow_learner_screen_share').notNull().default(false),
     chatEnabled: boolean('chat_enabled').notNull().default(true),
     qaEnabled: boolean('qa_enabled').notNull().default(true),
     whiteboardEnabled: boolean('whiteboard_enabled').notNull().default(true),
     allowLearnerWhiteboard: boolean('allow_learner_whiteboard').notNull().default(false),
+    invitedUserIds: jsonb('invited_user_ids').$type<number[] | null>().default(null),
     activeDocumentId: integer('active_document_id'),
     earlyJoinMinutes: integer('early_join_minutes').notNull().default(15),
     maxParticipants: integer('max_participants').notNull().default(50),

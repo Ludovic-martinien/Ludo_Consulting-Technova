@@ -12,6 +12,7 @@ export type LiveAccessReasonCode =
   | 'SESSION_NOT_FOUND'
   | 'ROOM_LOCKED'
   | 'NOT_ENROLLED'
+  | 'NOT_INVITED'
   | 'ENROLLMENT_PAYMENT_PENDING'
   | 'ENROLLMENT_INACTIVE'
   | 'TEACHER_NOT_ASSIGNED'
@@ -94,10 +95,14 @@ export interface LiveSessionSummary {
   isRecording: boolean;
   recordingConsentNotice: string;
   muteOnEntry: boolean;
+  allowMic?: boolean;
+  allowCamera?: boolean;
+  allowLearnerScreenShare?: boolean;
   chatEnabled: boolean;
   qaEnabled: boolean;
   whiteboardEnabled: boolean;
   allowLearnerWhiteboard: boolean;
+  invitedUserIds?: number[] | null;
   activeDocumentId: number | null;
   earlyJoinMinutes: number;
   maxParticipants: number;
@@ -315,3 +320,120 @@ export interface LiveAccessLogItem {
   ipAddress: string;
   createdAt: string;
 }
+
+export interface LiveManageCourseOption {
+  id: number;
+  title: string;
+  slug: string;
+  category: string;
+  level: string;
+  duration: string;
+  status: string;
+  description: string;
+  coverImage: string;
+  roomId: number | null;
+  roomCode: string | null;
+  roomStatus: string;
+  teachers: Array<{ id: number; fullName: string; email: string; roleLabel: string }>;
+  enrolledCount: number;
+  activeEnrolledCount: number;
+  completedEnrolledCount: number;
+  excludedUnconfirmedCount: number;
+  connectedNowCount: number;
+  scheduledSessionsCount: number;
+  activeLiveSession: {
+    id: number;
+    sessionCode: string;
+    title: string;
+    connectedCount: number;
+    startedAt: string | null;
+  } | null;
+}
+
+export interface LiveCourseLearnerItem {
+  userId: number;
+  enrollmentId: number;
+  enrollmentNumber: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  avatarUrl: string;
+  accountStatus: string;
+  courseId: number;
+  courseTitle: string;
+  enrollmentStatus: 'active' | 'completed';
+  paymentStatus: 'paid';
+  progress: number;
+  enrolledAt: string;
+  lastLoginAt: string | null;
+  availabilityStatus: 'in_live' | 'online' | 'offline';
+  inLiveSession: boolean;
+  currentSessionCode: string | null;
+  currentSessionTitle: string | null;
+}
+
+export interface LiveCourseRosterResponse {
+  course: LiveManageCourseOption;
+  summary: {
+    totalValidEnrolled: number;
+    activeEnrolled: number;
+    completedEnrolled: number;
+    presentInLive: number;
+    notConnected: number;
+    onlineNow: number;
+    excludedUnconfirmed: number;
+  };
+  learners: LiveCourseLearnerItem[];
+  allActiveUserIds: number[];
+  allValidUserIds: number[];
+  pagination: {
+    page: number;
+    pageSize: number;
+    totalFiltered: number;
+    totalPages: number;
+  };
+  teachers: Array<{ id: number; fullName: string; email: string; roleLabel: string; role: string }>;
+}
+
+export interface LiveLearnerProfileDetail {
+  user: {
+    id: number;
+    fullName: string;
+    email: string;
+    phone: string;
+    avatarUrl: string;
+    role: string;
+    accountStatus: string;
+    lastLoginAt: string | null;
+    createdAt: string;
+  };
+  enrollment: {
+    id: number;
+    enrollmentNumber: string;
+    courseId: number;
+    courseTitle: string;
+    enrollmentStatus: string;
+    paymentStatus: string;
+    progress: number;
+    completedLessonsCount: number;
+    totalLessonsCount: number;
+    enrolledAt: string;
+    updatedAt: string;
+  };
+  attendanceSummary: {
+    sessionsAttended: number;
+    totalDurationSeconds: number;
+    currentlyInLive: boolean;
+    currentSessionCode: string | null;
+  };
+  recentAttendance: Array<{
+    id: number;
+    sessionId: number;
+    sessionTitle: string;
+    sessionCode: string;
+    joinedAt: string;
+    leftAt: string | null;
+    durationSeconds: number;
+  }>;
+}
+

@@ -826,17 +826,38 @@ export function ClientSpacePage() {
                   </div>
                 ) : (
                   <ul className="divide-y divide-slate-200">
-                    {data!.notifications.map((n) => (
-                      <li key={n.id} className={`px-6 py-4 ${n.isRead ? 'bg-white' : 'bg-blue-50/40'}`}>
-                        <div className="flex items-start justify-between gap-4">
-                          <p className="text-sm font-semibold text-[#0B132B]">{n.title}</p>
-                          <span className="text-xs text-slate-400 font-mono whitespace-nowrap">
-                            {formatDateTime(n.createdAt, lang)}
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-600 mt-1 leading-relaxed">{n.message}</p>
-                      </li>
-                    ))}
+                    {data!.notifications.map((n) => {
+                      const hasSafeLiveAction =
+                        typeof n.actionUrl === 'string' &&
+                        n.actionUrl.startsWith('/live/salle/') &&
+                        !n.actionUrl.startsWith('//');
+                      return (
+                        <li key={n.id} className={`px-6 py-4 ${n.isRead ? 'bg-white' : 'bg-blue-50/40'}`}>
+                          <div className="flex items-start justify-between gap-4">
+                            <p className="text-sm font-semibold text-[#0B132B]">{n.title}</p>
+                            <span className="text-xs text-slate-400 font-mono whitespace-nowrap">
+                              {formatDateTime(n.createdAt, lang)}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-600 mt-1 leading-relaxed">{n.message}</p>
+                          {hasSafeLiveAction && (
+                            <div className="mt-3">
+                              <button
+                                type="button"
+                                onClick={() => navigate(n.actionUrl!)}
+                                className="inline-flex items-center gap-1.5 h-8 px-3.5 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg shadow-xs cursor-pointer transition-colors"
+                              >
+                                <Video className="w-3.5 h-3.5" />
+                                <span>
+                                  {n.actionLabel?.trim() ||
+                                    (lang === 'fr' ? 'Rejoindre le direct' : 'Join live class')}
+                                </span>
+                              </button>
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </div>

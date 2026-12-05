@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { downloadCsv } from '../../lib/adminCsv';
 import { formatDateTime } from '../../lib/format';
+import { LiveCourseLauncher } from '../live/LiveCourseLauncher';
 import type {
   LiveAccessLogItem,
   LiveIncidentItem,
@@ -104,6 +105,7 @@ interface AdminLiveClassPanelProps {
 }
 
 type SubTab =
+  | 'launcher'
   | 'sessions'
   | 'assignments'
   | 'invitations'
@@ -140,7 +142,7 @@ export function AdminLiveClassPanel({ apiFetch, showToast, onNavigate }: AdminLi
   const [data, setData] = useState<AdminLiveOverviewPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [subTab, setSubTab] = useState<SubTab>('sessions');
+  const [subTab, setSubTab] = useState<SubTab>('launcher');
 
   // Create session modal
   const [showCreateSession, setShowCreateSession] = useState(false);
@@ -567,6 +569,7 @@ export function AdminLiveClassPanel({ apiFetch, showToast, onNavigate }: AdminLi
       <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 pb-3">
         {(
           [
+            { key: 'launcher', label: 'Lancer un direct', icon: <Radio className="w-3.5 h-3.5" /> },
             { key: 'sessions', label: 'Sessions & Salles', icon: <Video className="w-3.5 h-3.5" /> },
             {
               key: 'assignments',
@@ -615,6 +618,19 @@ export function AdminLiveClassPanel({ apiFetch, showToast, onNavigate }: AdminLi
           </button>
         ))}
       </div>
+
+      {/* 0. INTERACTIVE COURSE SEARCH, ROSTER & LAUNCH */}
+      {subTab === 'launcher' && (
+        <LiveCourseLauncher
+          apiFetch={apiFetch}
+          showToast={showToast}
+          onNavigate={onNavigate}
+          onSessionCreated={() => void loadOverview(true)}
+          isAdmin={true}
+          currentUserName="Administrateur"
+          variant="admin"
+        />
+      )}
 
       {/* 1. SESSIONS & ROOMS */}
       {subTab === 'sessions' && (

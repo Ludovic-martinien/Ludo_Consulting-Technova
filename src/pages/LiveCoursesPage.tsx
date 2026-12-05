@@ -33,6 +33,16 @@ interface PendingEnrollmentItem {
   enrollmentStatus: string;
 }
 
+interface LiveNotificationItem {
+  id: number;
+  title: string;
+  message: string;
+  actionUrl: string;
+  actionLabel: string;
+  isRead: boolean;
+  createdAt: string;
+}
+
 interface MyLiveCoursesPayload {
   authorizedCourses: LiveAuthorizedCourseHint[];
   pendingEnrollments: PendingEnrollmentItem[];
@@ -42,6 +52,7 @@ interface MyLiveCoursesPayload {
   ended: LiveSessionSummary[];
   recordings: LiveRecordingItem[];
   unreadNotifications: number;
+  liveNotifications?: LiveNotificationItem[];
   canTeach: boolean;
 }
 
@@ -86,6 +97,7 @@ export function LiveCoursesPage() {
     sessionCode: string;
     title: string;
     courseTitle: string;
+    teacherName?: string;
   } | null>(null);
 
   // Recording player modal
@@ -142,13 +154,19 @@ export function LiveCoursesPage() {
           try {
             const msg = JSON.parse(evt.data) as {
               type?: string;
-              payload?: { sessionCode?: string; title?: string; courseTitle?: string };
+              payload?: {
+                sessionCode?: string;
+                title?: string;
+                courseTitle?: string;
+                teacherName?: string;
+              };
             };
             if (msg.type === 'live:session_started' && msg.payload?.sessionCode) {
               setLiveAlert({
                 sessionCode: msg.payload.sessionCode,
                 title: msg.payload.title || 'Session en direct',
                 courseTitle: msg.payload.courseTitle || 'Votre formation',
+                teacherName: msg.payload.teacherName || undefined,
               });
               showToast(
                 `Cours démarré : « ${msg.payload.title} » (${msg.payload.courseTitle})`,
@@ -332,7 +350,9 @@ export function LiveCoursesPage() {
               <Bell className="w-5 h-5 text-[#60A5FA] shrink-0 mt-0.5" />
               <div>
                 <p className="text-sm font-semibold">
-                  Votre enseignant vient de démarrer « {liveAlert.title} »
+                  {liveAlert.teacherName
+                    ? `${liveAlert.teacherName} vient de démarrer « ${liveAlert.title} »`
+                    : `Votre enseignant vient de démarrer « ${liveAlert.title} »`}
                 </p>
                 <p className="text-xs text-slate-300 mt-0.5">{liveAlert.courseTitle}</p>
               </div>
@@ -341,9 +361,10 @@ export function LiveCoursesPage() {
               <button
                 type="button"
                 onClick={() => navigate(`/live/salle/${encodeURIComponent(liveAlert.sessionCode)}`)}
-                className="h-9 px-4 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg cursor-pointer whitespace-nowrap"
               >
-                Rejoindre maintenant
+                <Video className="w-3.5 h-3.5" />
+                Rejoindre le direct
               </button>
               <button
                 type="button"
@@ -355,6 +376,54 @@ export function LiveCoursesPage() {
               </button>
             </div>
           </div>
+        )}
+
+        {/* Recent live class invitations & notifications with direct join CTA */}
+        {data?.liveNotifications && data.liveNotifications.length > 0 && (
+          <section className="bg-white border border-blue-200/80 rounded-2xl overflow-hidden shadow-xs">
+            <div className="px-5 py-3 bg-[#EFF6FF]/70 border-b border-blue-100 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#0B1537]">
+                <Bell className="w-4 h-4 text-[#2563EB]" />
+                <span>Notifications de cours en direct</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/espace')}
+                className="text-[11px] font-semibold text-[#2563EB] hover:underline cursor-pointer"
+              >
+                Tout voir dans Mon espace
+              </button>
+            </div>
+            <ul className="divide-y divide-slate-100">
+              {data.liveNotifications.slice(0, 3).map((notif) => {
+                const safeAction =
+                  notif.actionUrl.startsWith('/live/salle/') && !notif.actionUrl.startsWith('//');
+                return (
+                  <li
+                    key={notif.id}
+                    className={`px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                      notif.isRead ? 'bg-white' : 'bg-blue-50/30'
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-xs font-bold text-[#0B1537] truncate">{notif.title}</p>
+                      <p className="text-xs text-slate-600 line-clamp-2">{notif.message}</p>
+                    </div>
+                    {safeAction && (
+                      <button
+                        type="button"
+                        onClick={() => navigate(notif.actionUrl)}
+                        className="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg cursor-pointer shrink-0 whitespace-nowrap transition-colors"
+                      >
+                        <Play className="w-3 h-3 fill-current" />
+                        <span>{notif.actionLabel || 'Rejoindre le direct'}</span>
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
         )}
 
         {/* Quick real summary strip + join by code */}
