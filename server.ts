@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
@@ -63,6 +64,8 @@ import {
 } from './src/lib/fintech.ts';
 import { registerAdminFintechRoutes } from './src/server/adminFintechRoutes.ts';
 import { registerAiManagerRoutes } from './src/server/aiManagerRoutes.ts';
+import { registerLiveClassRoutes } from './src/server/liveClassRoutes.ts';
+import { liveHub } from './src/lib/liveClass/hub.ts';
 import {
   computePaymentExpiry,
   formatBeneficiaryLabel,
@@ -143,7 +146,10 @@ async function startServer() {
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader(
+      'Permissions-Policy',
+      'camera=(self), microphone=(self), display-capture=(self), geolocation=()'
+    );
     next();
   });
 
@@ -2400,6 +2406,9 @@ async function startServer() {
   // Register LUDO AI MANAGER routes (admin control center, public client agent, learner tutor, cron tick)
   registerAiManagerRoutes(app);
 
+  // Register LUDO LIVE CLASS routes (server-guarded WebRTC/LiveKit rooms, signaling fallback, AI Class Guard)
+  registerLiveClassRoutes(app);
+
   // 404 for unknown API routes
   app.use('/api', (_req, res) => {
     return res.status(404).json({ error: 'Endpoint API introuvable.' });
@@ -2415,9 +2424,57 @@ async function startServer() {
   // VITE DEV MIDDLEWARE / PRODUCTION STATIC SPA SERVING
   // =========================================================================
   if (!IS_PROD) {
+    // HMR is disabled in this runtime: serve Vite's dev CSS/hot-context helpers without opening a failing WebSocket
+    app.get('/@vite/client', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      return res.send(`
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  if (typeof document === 'undefined') return;
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  }
+  style.textContent = content;
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (!url || (!url.startsWith('.') && !url.startsWith('/'))) return url;
+  const [pathname, search] = url.split('?');
+  return pathname + '?' + queryToInject + (search ? '&' + search : '');
+}
+export class ErrorOverlay extends (typeof HTMLElement !== 'undefined' ? HTMLElement : Object) {}
+`.trim());
+    });
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -2429,7 +2486,10 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = http.createServer(app);
+  liveHub.attach(httpServer);
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Ludo_Consulting_Technolova server running on http://0.0.0.0:${PORT}`);
     startAiBackgroundWorker();
   });

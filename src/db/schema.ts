@@ -8,6 +8,7 @@ import {
   serial,
   text,
   timestamp,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
 export interface CourseModule {
@@ -945,6 +946,394 @@ export const aiAuditLogs = pgTable(
     index('idx_ai_audit_action').on(table.action),
     index('idx_ai_audit_agent').on(table.agentId),
     index('idx_ai_audit_severity').on(table.severity),
+  ]
+);
+
+// =========================================================================
+// LUDO LIVE CLASS — Visioconférence LMS, Contrôle d'Accès, Modération & IA
+// =========================================================================
+
+export const teacherAssignments = pgTable(
+  'teacher_assignments',
+  {
+    id: serial('id').primaryKey(),
+    teacherId: integer('teacher_id')
+      .notNull()
+      .references(() => profiles.id, { onDelete: 'cascade' }),
+    courseId: integer('course_id')
+      .notNull()
+      .references(() => courses.id, { onDelete: 'cascade' }),
+    roleLabel: text('role_label').notNull().default('Formateur principal'),
+    isActive: boolean('is_active').notNull().default(true),
+    assignedBy: integer('assigned_by').references(() => profiles.id, { onDelete: 'set null' }),
+    notes: text('notes').default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_teacher_assignments_teacher_course').on(table.teacherId, table.courseId),
+    index('idx_teacher_assignments_teacher').on(table.teacherId),
+    index('idx_teacher_assignments_course').on(table.courseId),
+  ]
+);
+
+export const liveRooms = pgTable(
+  'live_rooms',
+  {
+    id: serial('id').primaryKey(),
+    courseId: integer('course_id')
+      .notNull()
+      .references(() => courses.id, { onDelete: 'cascade' }),
+    roomCode: text('room_code').notNull().unique(),
+    name: text('name').notNull(),
+    description: text('description').default(''),
+    provider: text('provider').notNull().default('webrtc_mesh'), // webrtc_mesh | livekit
+    externalRoomName: text('external_room_name').default(''),
+    maxParticipants: integer('max_participants').notNull().default(50),
+    isPrivate: boolean('is_private').notNull().default(true),
+    isRecordingAllowed: boolean('is_recording_allowed').notNull().default(true),
+    allowLearnerWhiteboard: boolean('allow_learner_whiteboard').notNull().default(false),
+    allowLearnerScreenShare: boolean('allow_learner_screen_share').notNull().default(false),
+    earlyJoinMinutes: integer('early_join_minutes').notNull().default(15),
+    status: text('status').notNull().default('active'), // active | locked | archived
+    createdBy: integer('created_by').references(() => profiles.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_live_rooms_course').on(table.courseId),
+    index('idx_live_rooms_status').on(table.status),
+  ]
+);
+
+export const liveSessions = pgTable(
+  'live_sessions',
+  {
+    id: serial('id').primaryKey(),
+    sessionCode: text('session_code').notNull().unique(),
+    roomId: integer('room_id')
+      .notNull()
+      .references(() => liveRooms.id, { onDelete: 'cascade' }),
+    courseId: integer('course_id')
+      .notNull()
+      .references(() => courses.id, { onDelete: 'cascade' }),
+    teacherId: integer('teacher_id')
+      .notNull()
+      .references(() => profiles.id, { onDelete: 'restrict' }),
+    title: text('title').notNull(),
+    description: text('description').default(''),
+    scheduledStartAt: timestamp('scheduled_start_at').notNull(),
+    durationMinutes: integer('duration_minutes').notNull().default(90),
+    scheduledEndAt: timestamp('scheduled_end_at').notNull(),
+    actualStartedAt: timestamp('actual_started_at'),
+    actualEndedAt: timestamp('actual_ended_at'),
+    status: text('status').notNull().default('scheduled'), // scheduled | live | ended | cancelled
+    isRecording: boolean('is_recording').notNull().default(false),
+    recordingConsentNotice: text('recording_consent_notice')
+      .notNull()
+      .default(
+        'Cette session peut être enregistrée à des fins pédagogiques uniquement avec le consentement des participants.'
+      ),
+    muteOnEntry: boolean('mute_on_entry').notNull().default(true),
+    chatEnabled: boolean('chat_enabled').notNull().default(true),
+    qaEnabled: boolean('qa_enabled').notNull().default(true),
+    whiteboardEnabled: boolean('whiteboard_enabled').notNull().default(true),
+    allowLearnerWhiteboard: boolean('allow_learner_whiteboard').notNull().default(false),
+    activeDocumentId: integer('active_document_id'),
+    earlyJoinMinutes: integer('early_join_minutes').notNull().default(15),
+    maxParticipants: integer('max_participants').notNull().default(50),
+    createdBy: integer('created_by').references(() => profiles.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_live_sessions_course').on(table.courseId),
+    index('idx_live_sessions_room').on(table.roomId),
+    index('idx_live_sessions_teacher').on(table.teacherId),
+    index('idx_live_sessions_status').on(table.status),
+    index('idx_live_sessions_start').on(table.scheduledStartAt),
+  ]
+);
+
+export const liveInvitations = pgTable(
+  'live_invitations',
+  {
+    id: serial('id').primaryKey(),
+    inviteCode: text('invite_code').notNull().unique(),
+    courseId: integer('course_id')
+      .notNull()
+      .references(() => courses.id, { onDelete: 'cascade' }),
+    sessionId: integer('session_id').references(() => liveSessions.id, { onDelete: 'cascade' }),
+    userId: integer('user_id').references(() => profiles.id, { onDelete: 'cascade' }),
+    invitedEmail: text('invited_email').notNull(),
+    roleGranted: text('role_granted').notNull().default('guest'), // guest | student | instructor
+    reason: text('reason').notNull().default('Invitation exceptionnelle administrateur'),
+    expiresAt: timestamp('expires_at').notNull(),
+    isRevoked: boolean('is_revoked').notNull().default(false),
+    createdBy: integer('created_by').references(() => profiles.id, { onDelete: 'set null' }),
+    revokedBy: integer('revoked_by').references(() => profiles.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_live_invitations_course').on(table.courseId),
+    index('idx_live_invitations_email').on(table.invitedEmail),
+    index('idx_live_invitations_user').on(table.userId),
+  ]
+);
+
+export const liveParticipants = pgTable(
+  'live_participants',
+  {
+    id: serial('id').primaryKey(),
+    sessionId: integer('session_id')
+      .notNull()
+      .references(() => liveSessions.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => profiles.id, { onDelete: 'cascade' }),
+    roomRole: text('room_role').notNull().default('student'), // admin | teacher | student | guest
+    connectionStatus: text('connection_status').notNull().default('disconnected'), // connected | reconnecting | disconnected
+    micEnabled: boolean('mic_enabled').notNull().default(false),
+    cameraEnabled: boolean('camera_enabled').notNull().default(false),
+    screenSharing: boolean('screen_sharing').notNull().default(false),
+    handRaised: boolean('hand_raised').notNull().default(false),
+    handRaisedAt: timestamp('hand_raised_at'),
+    forceMuted: boolean('force_muted').notNull().default(false),
+    isKicked: boolean('is_kicked').notNull().default(false),
+    kickedUntil: timestamp('kicked_until'),
+    kickReason: text('kick_reason').default(''),
+    kickedBy: integer('kicked_by').references(() => profiles.id, { onDelete: 'set null' }),
+    isBanned: boolean('is_banned').notNull().default(false),
+    recordingConsentGiven: boolean('recording_consent_given').notNull().default(false),
+    reconnectCount: integer('reconnect_count').notNull().default(0),
+    firstJoinedAt: timestamp('first_joined_at').defaultNow().notNull(),
+    lastJoinedAt: timestamp('last_joined_at').defaultNow().notNull(),
+    lastLeftAt: timestamp('last_left_at'),
+    lastSeenAt: timestamp('last_seen_at').defaultNow().notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_live_participants_session_user').on(table.sessionId, table.userId),
+    index('idx_live_participants_session').on(table.sessionId),
+    index('idx_live_participants_user').on(table.userId),
+    index('idx_live_participants_status').on(table.connectionStatus),
+  ]
+);
+
+export const liveAttendance = pgTable(
+  'live_attendance',
+  {
+    id: serial('id').primaryKey(),
+    sessionId: integer('session_id')
+      .notNull()
+      .references(() => liveSessions.id, { onDelete: 'cascade' }),
+    courseId: integer('course_id')
+      .notNull()
+      .references(() => courses.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => profiles.id, { onDelete: 'cascade' }),
+    roomRole: text('room_role').notNull().default('student'),
+    joinedAt: timestamp('joined_at').defaultNow().notNull(),
+    leftAt: timestamp('left_at'),
+    durationSeconds: integer('duration_seconds').notNull().default(0),
+    disconnectReason: text('disconnect_reason').default(''),
+    ipAddress: text('ip_address').default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_live_attendance_session').on(table.sessionId),
+    index('idx_live_attendance_user').on(table.userId),
+    index('idx_live_attendance_course').on(table.courseId),
+  ]
+);
+
+export const liveMessages = pgTable(
+  'live_messages',
+  {
+    id: serial('id').primaryKey(),
+    sessionId: integer('session_id')
+      .notNull()
+      .references(() => liveSessions.id, { onDelete: 'cascade' }),
+    courseId: integer('course_id')
+      .notNull()
+      .references(() => courses.id, { onDelete: 'cascade' }),
+    userId: integer('user_id').references(() => profiles.id, { onDelete: 'set null' }),
+    senderName: text('sender_name').notNull(),
+    senderRole: text('sender_role').notNull().default('student'),
+    messageType: text('message_type').notNull().default('chat'), // chat | system | announcement | ai_guard
+    content: text('content').notNull(),
+    isPinned: boolean('is_pinned').notNull().default(false),
+    isDeleted: boolean('is_deleted').notNull().default(false),
+    deletedBy: integer('deleted_by').references(() => profiles.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_live_messages_session').on(table.sessionId),
+    index('idx_live_messages_created').on(table.createdAt),
+  ]
+);
+
+export const liveQuestions = pgTable(
+  'live_questions',
+  {
+    id: serial('id').primaryKey(),
+    sessionId: integer('session_id')
+      .notNull()
+      .references(() => liveSessions.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => profiles.id, { onDelete: 'cascade' }),
+    authorName: text('author_name').notNull(),
+    question: text('question').notNull(),
+    answer: text('answer').default(''),
+    answeredBy: integer('answered_by').references(() => profiles.id, { onDelete: 'set null' }),
+    answeredByName: text('answered_by_name').default(''),
+    answeredAt: timestamp('answered_at'),
+    upvoterIds: jsonb('upvoter_ids').$type<number[]>().notNull().default([]),
+    status: text('status').notNull().default('open'), // open | answered | dismissed
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('idx_live_questions_session').on(table.sessionId)]
+);
+
+export interface LivePollOption {
+  id: string;
+  label: string;
+}
+
+export const livePolls = pgTable(
+  'live_polls',
+  {
+    id: serial('id').primaryKey(),
+    sessionId: integer('session_id')
+      .notNull()
+      .references(() => liveSessions.id, { onDelete: 'cascade' }),
+    createdBy: integer('created_by').references(() => profiles.id, { onDelete: 'set null' }),
+    question: text('question').notNull(),
+    options: jsonb('options').$type<LivePollOption[]>().notNull().default([]),
+    votes: jsonb('votes').$type<Record<string, string>>().notNull().default({}),
+    isAnonymous: boolean('is_anonymous').notNull().default(false),
+    status: text('status').notNull().default('active'), // active | closed
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    closedAt: timestamp('closed_at'),
+  },
+  (table) => [index('idx_live_polls_session').on(table.sessionId)]
+);
+
+export const liveDocuments = pgTable(
+  'live_documents',
+  {
+    id: serial('id').primaryKey(),
+    sessionId: integer('session_id')
+      .notNull()
+      .references(() => liveSessions.id, { onDelete: 'cascade' }),
+    courseId: integer('course_id')
+      .notNull()
+      .references(() => courses.id, { onDelete: 'cascade' }),
+    uploadedBy: integer('uploaded_by').references(() => profiles.id, { onDelete: 'set null' }),
+    title: text('title').notNull(),
+    originalFileName: text('original_file_name').notNull(),
+    storageFileName: text('storage_file_name').notNull(),
+    mimeType: text('mime_type').notNull(),
+    sizeBytes: integer('size_bytes').notNull().default(0),
+    sha256Hash: text('sha256_hash').default(''),
+    isPresented: boolean('is_presented').notNull().default(false),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_live_documents_session').on(table.sessionId),
+    index('idx_live_documents_course').on(table.courseId),
+  ]
+);
+
+export const liveRecordings = pgTable(
+  'live_recordings',
+  {
+    id: serial('id').primaryKey(),
+    sessionId: integer('session_id')
+      .notNull()
+      .references(() => liveSessions.id, { onDelete: 'cascade' }),
+    courseId: integer('course_id')
+      .notNull()
+      .references(() => courses.id, { onDelete: 'cascade' }),
+    startedBy: integer('started_by').references(() => profiles.id, { onDelete: 'set null' }),
+    title: text('title').notNull(),
+    storageFileName: text('storage_file_name').notNull().default(''),
+    mimeType: text('mime_type').notNull().default('video/webm'),
+    sizeBytes: integer('size_bytes').notNull().default(0),
+    durationSeconds: integer('duration_seconds').notNull().default(0),
+    sha256Hash: text('sha256_hash').default(''),
+    status: text('status').notNull().default('recording'), // recording | ready | deleted | failed
+    consentConfirmed: boolean('consent_confirmed').notNull().default(false),
+    retentionDays: integer('retention_days').notNull().default(90),
+    expiresAt: timestamp('expires_at'),
+    deletedAt: timestamp('deleted_at'),
+    deletedBy: integer('deleted_by').references(() => profiles.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_live_recordings_session').on(table.sessionId),
+    index('idx_live_recordings_course').on(table.courseId),
+    index('idx_live_recordings_status').on(table.status),
+  ]
+);
+
+export const liveIncidents = pgTable(
+  'live_incidents',
+  {
+    id: serial('id').primaryKey(),
+    sessionId: integer('session_id').references(() => liveSessions.id, { onDelete: 'set null' }),
+    courseId: integer('course_id').references(() => courses.id, { onDelete: 'set null' }),
+    targetUserId: integer('target_user_id').references(() => profiles.id, { onDelete: 'set null' }),
+    targetUserEmail: text('target_user_email').default(''),
+    actorUserId: integer('actor_user_id').references(() => profiles.id, { onDelete: 'set null' }),
+    actorUserEmail: text('actor_user_email').default('system'),
+    incidentType: text('incident_type').notNull(), // force_mute | temp_kick | expulsion | ban | repeated_denied_access | url_tampering | suspicious_behavior | message_deleted | ai_flag
+    severity: text('severity').notNull().default('medium'), // low | medium | high | critical
+    reason: text('reason').notNull(),
+    details: text('details').default(''),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+    status: text('status').notNull().default('open'), // open | reviewed | resolved
+    resolvedBy: integer('resolved_by').references(() => profiles.id, { onDelete: 'set null' }),
+    resolvedAt: timestamp('resolved_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_live_incidents_session').on(table.sessionId),
+    index('idx_live_incidents_course').on(table.courseId),
+    index('idx_live_incidents_status').on(table.status),
+    index('idx_live_incidents_severity').on(table.severity),
+    index('idx_live_incidents_created').on(table.createdAt),
+  ]
+);
+
+export const liveAccessLogs = pgTable(
+  'live_access_logs',
+  {
+    id: serial('id').primaryKey(),
+    sessionId: integer('session_id').references(() => liveSessions.id, { onDelete: 'set null' }),
+    roomId: integer('room_id').references(() => liveRooms.id, { onDelete: 'set null' }),
+    courseId: integer('course_id').references(() => courses.id, { onDelete: 'set null' }),
+    requestedCode: text('requested_code').default(''),
+    userId: integer('user_id').references(() => profiles.id, { onDelete: 'set null' }),
+    userEmail: text('user_email').default('anonymous'),
+    roleAtAttempt: text('role_at_attempt').default('visitor'),
+    decision: text('decision').notNull(), // granted | denied
+    reasonCode: text('reason_code').notNull(),
+    isAdminSupervision: boolean('is_admin_supervision').notNull().default(false),
+    aiGuidanceShown: text('ai_guidance_shown').default(''),
+    ipAddress: text('ip_address').default(''),
+    userAgent: text('user_agent').default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_live_access_logs_session').on(table.sessionId),
+    index('idx_live_access_logs_user').on(table.userId),
+    index('idx_live_access_logs_decision').on(table.decision),
+    index('idx_live_access_logs_created').on(table.createdAt),
   ]
 );
 

@@ -52,6 +52,7 @@ export type AdminSectionKey =
   | 'clients'
   | 'enrollments'
   | 'courses'
+  | 'live_class'
   | 'services'
   | 'shop'
   | 'products'

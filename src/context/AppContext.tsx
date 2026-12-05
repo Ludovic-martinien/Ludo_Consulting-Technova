@@ -155,18 +155,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       '/mentions-legales': `${lang === 'fr' ? 'Mentions légales' : 'Legal Notice'} — ${brand}`,
       '/auth': `${lang === 'fr' ? 'Connexion' : 'Sign in'} — ${brand}`,
       '/espace': `${lang === 'fr' ? 'Espace client & apprenant' : 'Client & Learner Space'} — ${brand}`,
+      '/live': `LUDO LIVE CLASS — ${lang === 'fr' ? 'Mes cours en direct' : 'Live Courses'} | ${brand}`,
+      '/live/enseignant': `LUDO LIVE CLASS — ${lang === 'fr' ? 'Espace enseignant' : 'Teacher Space'} | ${brand}`,
       '/commande': `${lang === 'fr' ? 'Commande & paiement' : 'Checkout & Payment'} — ${brand}`,
       '/admin': `${lang === 'fr' ? 'Administration' : 'Admin Dashboard'} — ${brand}`,
     };
     const matched =
       titles[path] ||
-      (path.startsWith('/academy/')
-        ? `Formation — LUDO ACADEMY | ${brand}`
-        : path.startsWith('/market/')
-          ? `Produit — LUDO SHOP | ${brand}`
-          : path.startsWith('/commande/') || path.startsWith('/paiement/')
-            ? `${lang === 'fr' ? 'Suivi de paiement' : 'Payment tracking'} — ${brand}`
-            : `${brand}`);
+      (path.startsWith('/live/salle/')
+        ? `Salle virtuelle — LUDO LIVE CLASS | ${brand}`
+        : path.startsWith('/academy/')
+          ? `Formation — LUDO ACADEMY | ${brand}`
+          : path.startsWith('/market/')
+            ? `Produit — LUDO SHOP | ${brand}`
+            : path.startsWith('/commande/') || path.startsWith('/paiement/')
+              ? `${lang === 'fr' ? 'Suivi de paiement' : 'Payment tracking'} — ${brand}`
+              : `${brand}`);
     document.title = matched;
 
     const canonicalUrl = `${window.location.origin}${window.location.pathname}`;
@@ -298,7 +302,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setFirebaseUser(null);
     setProfile(null);
     showToast(lang === 'fr' ? 'Vous êtes déconnecté(e).' : 'You have been signed out.', 'info');
-    if (path === '/admin' || path === '/espace') {
+    if (
+      path === '/admin' ||
+      path === '/espace' ||
+      path === '/live/enseignant' ||
+      path.startsWith('/live/salle/')
+    ) {
       navigate('/');
     }
   }, [lang, navigate, path, showToast]);

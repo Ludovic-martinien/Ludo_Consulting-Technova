@@ -39,6 +39,7 @@ import {
   User,
   UserCheck,
   Users,
+  Video,
   Wifi,
   WifiOff,
   X,
@@ -57,6 +58,7 @@ import {
 import { AdminAnalyticsCenter } from '../components/admin/AdminAnalyticsCenter';
 import { AdminAiAssistantPanel } from '../components/admin/AdminAiAssistantPanel';
 import { AdminAiManagerPanel } from '../components/admin/AdminAiManagerPanel';
+import { AdminLiveClassPanel } from '../components/admin/AdminLiveClassPanel';
 import { AdminTransactionsPanel } from '../components/admin/AdminTransactionsPanel';
 import {
   AdminBeneficiariesPanel,
@@ -384,7 +386,8 @@ export function AdminDashboardPage() {
           section === 'analytics' ||
           section === 'reports' ||
           section === 'ai' ||
-          section === 'ai_manager'
+          section === 'ai_manager' ||
+          section === 'live_class'
         ) {
           const [aData, nData] = await Promise.all([
             fetchAnalytics(),
@@ -785,6 +788,11 @@ export function AdminDashboardPage() {
           key: 'courses',
           label: 'Formations',
           icon: <GraduationCap className="w-[17px] h-[17px]" />,
+        },
+        {
+          key: 'live_class',
+          label: 'LUDO Live Class',
+          icon: <Video className="w-[17px] h-[17px]" />,
         },
         {
           key: 'services',
@@ -1939,6 +1947,15 @@ export function AdminDashboardPage() {
                         apiFetch={apiFetch}
                         showToast={showToast}
                         onBadgesChange={setAiManagerBadge}
+                      />
+                    )}
+
+                    {/* 2C. LUDO LIVE CLASS — SUPERVISION VISIOCONFÉRENCES */}
+                    {section === 'live_class' && (
+                      <AdminLiveClassPanel
+                        apiFetch={apiFetch}
+                        showToast={showToast}
+                        onNavigate={navigate}
                       />
                     )}
 

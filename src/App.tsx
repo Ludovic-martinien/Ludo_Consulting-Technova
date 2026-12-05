@@ -20,6 +20,9 @@ import { ClientSpacePage } from './pages/ClientSpacePage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { CheckoutPage } from './pages/CheckoutPage';
 import { OrderPaymentPage } from './pages/OrderPaymentPage';
+import { LiveCoursesPage } from './pages/LiveCoursesPage';
+import { LiveTeacherDashboardPage } from './pages/LiveTeacherDashboardPage';
+import { LiveRoomPage } from './pages/LiveRoomPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 
 class AppErrorBoundary extends React.Component<
@@ -105,6 +108,16 @@ function RouterShell() {
     );
   }
 
+  if (path.startsWith('/live/salle/')) {
+    const code = decodeURIComponent(path.slice('/live/salle/'.length)).split('/')[0] || '';
+    return (
+      <>
+        <LiveRoomPage sessionCode={code} />
+        <ToastBanner />
+      </>
+    );
+  }
+
   let page: React.ReactNode;
   if (path === '/') {
     page = <HomePage />;
@@ -136,6 +149,10 @@ function RouterShell() {
     page = <AuthPage />;
   } else if (path === '/espace') {
     page = <ClientSpacePage />;
+  } else if (path === '/live') {
+    page = <LiveCoursesPage />;
+  } else if (path === '/live/enseignant') {
+    page = <LiveTeacherDashboardPage />;
   } else if (path === '/commande') {
     page = <CheckoutPage />;
   } else if (path.startsWith('/commande/')) {

@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   User as UserIcon,
+  Video,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { LudoAcademyTutorPanel } from '../components/LudoAcademyTutorPanel';
@@ -271,6 +272,24 @@ export function ClientSpacePage() {
             <p className="text-xs text-slate-400">{profile.email}</p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => navigate('/live')}
+              className="inline-flex items-center gap-2 h-10 px-4 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Video className="w-4 h-4" />
+              {lang === 'fr' ? 'Mes cours en direct' : 'Live Classes'}
+            </button>
+            {(profile.role === 'instructor' || profile.role === 'admin') && (
+              <button
+                type="button"
+                onClick={() => navigate('/live/enseignant')}
+                className="inline-flex items-center gap-2 h-10 px-4 text-xs font-semibold text-white bg-white/10 hover:bg-white/15 border border-white/15 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <GraduationCap className="w-4 h-4" />
+                {lang === 'fr' ? 'Espace enseignant' : 'Teacher Space'}
+              </button>
+            )}
             {profile.role === 'admin' && (
               <button
                 type="button"
