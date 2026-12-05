@@ -16,7 +16,9 @@ import {
   Video,
   X,
 } from 'lucide-react';
+import { MediaFrame } from '../components/MediaFrame';
 import { useApp } from '../context/AppContext';
+import { BRAND_MEDIA } from '../lib/brandMedia';
 import type {
   LiveAuthorizedCourseHint,
   LiveRecordingItem,
@@ -234,33 +236,44 @@ export function LiveCoursesPage() {
     return (
       <div className="bg-[#F5F7FB] min-h-[75vh]">
         <section className="bg-[#0B1537] text-white border-b border-white/10">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-20">
-            <div className="max-w-2xl space-y-5">
-              <p className="text-xs font-medium text-[#60A5FA]">
-                LUDO_CONSULTING-ACADEMY · LUDO LIVE CLASS
-              </p>
-              <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-balance">
-                Apprendre ensemble, en direct, sans frontières.
-              </h1>
-              <p className="text-base text-slate-300 leading-relaxed">
-                Les salles de visioconférence sont strictement privées et réservées aux apprenants inscrits à chaque formation. Connectez-vous pour accéder automatiquement à vos sessions autorisées.
-              </p>
-              <div className="flex flex-wrap items-center gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => navigate('/auth')}
-                  className="inline-flex items-center gap-2 h-11 px-6 text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-xl transition-colors cursor-pointer"
-                >
-                  <span>Se connecter à mon espace</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => navigate('/academy')}
-                  className="inline-flex items-center gap-2 h-11 px-5 text-sm font-medium text-slate-200 border border-white/20 hover:border-white/40 rounded-xl transition-colors cursor-pointer"
-                >
-                  <span>Découvrir les formations</span>
-                </button>
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-20">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+              <div className="lg:col-span-6 space-y-5">
+                <p className="text-xs font-medium text-[#60A5FA]">
+                  LUDO_CONSULTING-ACADEMY · LUDO LIVE CLASS
+                </p>
+                <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-balance">
+                  Apprendre ensemble, en direct, sans frontières.
+                </h1>
+                <p className="text-base text-slate-300 leading-relaxed">
+                  Les salles de visioconférence sont strictement privées et réservées aux apprenants inscrits à chaque formation. Connectez-vous pour accéder automatiquement à vos sessions autorisées.
+                </p>
+                <div className="flex flex-wrap items-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => navigate('/auth')}
+                    className="inline-flex items-center gap-2 h-11 px-6 text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-xl transition-colors cursor-pointer"
+                  >
+                    <span>Se connecter à mon espace</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/academy')}
+                    className="inline-flex items-center gap-2 h-11 px-5 text-sm font-medium text-slate-200 border border-white/20 hover:border-white/40 rounded-xl transition-colors cursor-pointer"
+                  >
+                    <span>Découvrir les formations</span>
+                  </button>
+                </div>
+              </div>
+              <div className="lg:col-span-6">
+                <MediaFrame
+                  src={BRAND_MEDIA.liveClassSession}
+                  alt="Jeune formateur gabonais animant un cours en visioconférence en direct sur LUDO LIVE CLASS"
+                  aspectClass="aspect-[16/9]"
+                  className="rounded-2xl border border-white/12"
+                  imgClassName="object-[center_18%]"
+                />
               </div>
             </div>
           </div>

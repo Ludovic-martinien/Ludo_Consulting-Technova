@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowRight, Calendar, Check, MessageCircle, ShoppingBag } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { MediaFrame } from '../components/MediaFrame';
+import { BRAND_MEDIA } from '../lib/brandMedia';
 import { buildWhatsAppUrl, formatDate, formatXaf } from '../lib/format';
 import { pickLang } from '../lib/i18n';
 import type { Course, Product, ServiceItem, SiteSettings, Testimonial } from '../types/platform';
@@ -116,10 +117,11 @@ export function HomePage() {
             <div className="lg:col-span-6 flex">
               <div className="w-full rounded-xl overflow-hidden border border-white/10 lg:min-h-[420px]">
                 <MediaFrame
-                  src="/src/assets/images/hero_tech_studio_1796417333059.jpg"
-                  alt="Équipe de conseil numérique et formation IA Ludo_Consulting_Technolova"
+                  src={BRAND_MEDIA.techEngineers}
+                  alt="Jeunes ingénieurs logiciels et consultants IA gabonais dans les bureaux modernes de LUDO_CONSULTING à Libreville"
                   fallbackLabel="Ludo_Consulting_Technolova — Studio Numérique"
                   aspectClass="aspect-[16/9] lg:aspect-auto lg:h-full"
+                  imgClassName="object-[center_18%]"
                 />
               </div>
             </div>
@@ -200,10 +202,11 @@ export function HomePage() {
               </p>
               <div className="pt-2">
                 <MediaFrame
-                  src="/src/assets/images/course_vibe_coding_1796417334744.jpg"
-                  alt="Poste de travail formation Vibe Coding et IA"
+                  src={BRAND_MEDIA.academyCohort}
+                  alt="Jeunes apprenants gabonais en session de formation programmation et IA à Libreville"
                   aspectClass="aspect-[16/9]"
                   className="rounded-lg"
+                  imgClassName="object-[center_18%]"
                 />
               </div>
             </div>
@@ -556,6 +559,58 @@ export function HomePage() {
           </div>
         </section>
       )}
+
+      {/* INSTITUTIONAL FOUNDER SPOTLIGHT */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-16 lg:pb-20">
+        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-center">
+          <div className="lg:col-span-4 h-full">
+            <MediaFrame
+              src={BRAND_MEDIA.founderPortrait}
+              alt={
+                lang === 'fr'
+                  ? 'Portrait officiel du fondateur de LUDO_CONSULTING - TECHOVA'
+                  : 'Official portrait of the founder of LUDO_CONSULTING - TECHOVA'
+              }
+              aspectClass="aspect-[4/3] lg:aspect-[3/4] lg:h-full"
+              imgClassName="object-top"
+            />
+          </div>
+          <div className="lg:col-span-8 p-8 sm:p-10 lg:p-12 space-y-5">
+            <p className="text-xs font-medium text-[#A9833C] tracking-wide">
+              {lang === 'fr'
+                ? 'Le fondateur · LUDO_CONSULTING - TECHOVA'
+                : 'The founder · LUDO_CONSULTING - TECHOVA'}
+            </p>
+            <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0B132B] text-balance">
+              {lang === 'fr'
+                ? 'Une vision portée depuis Libreville pour la jeunesse numérique africaine'
+                : 'A vision led from Libreville for Africa’s digital generation'}
+            </h2>
+            <p className="text-sm sm:text-[15px] text-slate-600 leading-relaxed max-w-[62ch]">
+              {lang === 'fr'
+                ? '« Nous accompagnons une nouvelle génération de développeurs, créateurs et entrepreneurs gabonais et francophones avec des formations pratiques, des cours en direct et des solutions logicielles conçues pour des résultats réels. »'
+                : '“We empower a new generation of Gabonese and Francophone developers, creators, and entrepreneurs through practical training, live classes, and software solutions engineered for real outcomes.”'}
+            </p>
+            <div className="pt-2 flex flex-wrap items-center justify-between gap-4 border-t border-slate-100">
+              <p className="text-xs text-slate-500">
+                <span className="font-semibold text-[#0B132B]">
+                  {lang === 'fr' ? 'Fondateur & Directeur' : 'Founder & Director'}
+                </span>
+                <span aria-hidden="true"> · </span>
+                <span>{settings?.cityCountry || 'Libreville, Gabon'}</span>
+              </p>
+              <button
+                type="button"
+                onClick={() => navigate('/a-propos#fondateur')}
+                className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#2563EB] hover:text-[#1D4ED8] transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <span>{lang === 'fr' ? 'Découvrir la vision du fondateur' : 'Meet the founder'}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
 
       {/* FINAL CONVERSION BAND */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-20">

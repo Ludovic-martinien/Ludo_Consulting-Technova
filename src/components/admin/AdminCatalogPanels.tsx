@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
+import { BRAND_MEDIA } from '../../lib/brandMedia';
 import { formatDate, formatXaf } from '../../lib/format';
 import { PRODUCT_CATEGORIES, SERVICE_CATEGORIES } from '../../lib/i18n';
 import type { Course, Product, ServiceItem } from '../../types/platform';
@@ -60,7 +61,7 @@ export function AdminCoursesPanel({
           duration,
           price: Number.isNaN(price) ? null : price,
           status,
-          coverImage: '/src/assets/images/course_vibe_coding_1796417334744.jpg',
+          coverImage: BRAND_MEDIA.academyCohort,
         }),
       });
       setTitle('');
@@ -600,7 +601,7 @@ export function AdminProductsPanel({
           fileFormat,
           storagePath: storagePath || storageFiles[0],
           description,
-          imageUrl: '/src/assets/images/market_business_kit_1796417338155.jpg',
+          imageUrl: BRAND_MEDIA.shopEntrepreneurs,
           status: 'published',
         }),
       });

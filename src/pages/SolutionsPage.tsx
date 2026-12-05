@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowDownRight, Check, CheckCircle2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { MediaFrame } from '../components/MediaFrame';
+import { BRAND_MEDIA } from '../lib/brandMedia';
 import { pickLang, SERVICE_CATEGORIES } from '../lib/i18n';
 import type { ServiceItem } from '../types/platform';
 
@@ -144,10 +145,11 @@ export function SolutionsPage() {
           </div>
           <div className="lg:col-span-5">
             <MediaFrame
-              src="/src/assets/images/service_digital_solutions_1796417337512.jpg"
-              alt="Présentation de prototypes web et mobiles Ludo Digital Solutions"
+              src={BRAND_MEDIA.techEngineers}
+              alt="Ingénieurs logiciels et consultants IA gabonais collaborant dans un bureau moderne à Libreville"
               aspectClass="aspect-[16/10]"
               className="rounded-xl border border-white/10"
+              imgClassName="object-[center_18%]"
             />
           </div>
         </div>

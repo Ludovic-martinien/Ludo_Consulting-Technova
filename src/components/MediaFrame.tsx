@@ -55,7 +55,7 @@ export function MediaFrame({
         referrerPolicy="no-referrer"
         loading="lazy"
         onError={() => setFailed(true)}
-        className={`w-full h-full object-cover ${imgClassName}`}
+        className={`w-full h-full object-cover object-[center_20%] ${imgClassName}`}
       />
     </div>
   );
