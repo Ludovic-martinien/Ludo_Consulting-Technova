@@ -17,13 +17,22 @@ const extraAllowedProjectIds = (process.env.FIREBASE_ALLOWED_PROJECT_IDS || '')
 
 const primaryProjectId = envProjectId || envViteProjectId || bundledProjectId;
 
-// Strictly allowlist only projects explicitly owned by this applet:
-// 1. Primary project configured via FIREBASE_PROJECT_ID / VITE_FIREBASE_PROJECT_ID
-// 2. Bundled AI Studio applet project (firebase-applet-config.json) for seamless
-//    transitions & pre-built bundles compiled before runtime env injection
-// 3. Any explicit server-only FIREBASE_ALLOWED_PROJECT_IDS entries
+const isStrictProductionApiOnly =
+  (process.env.API_ONLY_MODE || '').trim().toLowerCase() === 'true' && Boolean(envProjectId);
+
+// Strictly allowlist only projects explicitly owned by this application:
+// - On Cloud Run production (API_ONLY_MODE=true + explicit FIREBASE_PROJECT_ID):
+//   ONLY trust primaryProjectId (plus any explicit server-only FIREBASE_ALLOWED_PROJECT_IDS),
+//   so legacy preview project tokens (firebase-applet-config.json) are rejected.
+// - In local / AI Studio preview mode: also allow the bundled applet project so preview sign-in works
+//   without weakening production verification.
 const allowedProjectIds = Array.from(
-  new Set([primaryProjectId, envViteProjectId, bundledProjectId, ...extraAllowedProjectIds].filter(Boolean))
+  new Set(
+    (isStrictProductionApiOnly
+      ? [primaryProjectId, ...extraAllowedProjectIds]
+      : [primaryProjectId, envViteProjectId, bundledProjectId, ...extraAllowedProjectIds]
+    ).filter(Boolean)
+  )
 );
 
 const authByProject = new Map<string, Auth>();

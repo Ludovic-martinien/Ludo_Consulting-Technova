@@ -35,6 +35,18 @@ function isAiStudioPreviewHost(): boolean {
   return /^ais-(?:dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(window.location.hostname);
 }
 
+function isLocalDevHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+}
+
+function requiresExplicitEnvConfig(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isAiStudioPreviewHost() || isLocalDevHost()) return false;
+  return import.meta.env.PROD;
+}
+
 const envApiKey = cleanEnv(import.meta.env.VITE_FIREBASE_API_KEY);
 const envAuthDomain = normalizeAuthDomain(cleanEnv(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN));
 const envProjectId = cleanEnv(import.meta.env.VITE_FIREBASE_PROJECT_ID);
@@ -111,20 +123,40 @@ if (useBundledForPreview) {
     appId: envAppId,
     measurementId: envMeasurementId || undefined,
   };
+} else if (requiresExplicitEnvConfig() && !envProjectId && !envApiKey && !envAppId) {
+  // Never silently fall back to the bundled AI Studio preview project (formidable-parser-t5xj8)
+  // on Vercel or a custom production domain when VITE_FIREBASE_* env vars were not provided at build time.
+  configSource = 'env';
+  missingEnvVars.push(
+    'VITE_FIREBASE_PROJECT_ID',
+    'VITE_FIREBASE_AUTH_DOMAIN',
+    'VITE_FIREBASE_API_KEY',
+    'VITE_FIREBASE_STORAGE_BUCKET',
+    'VITE_FIREBASE_MESSAGING_SENDER_ID',
+    'VITE_FIREBASE_APP_ID'
+  );
+  resolvedConfig = {
+    apiKey: '',
+    authDomain: '',
+    projectId: '',
+    storageBucket: '',
+    messagingSenderId: '',
+    appId: '',
+  };
 } else {
-  const effectiveAuthDomain = envAuthDomain || normalizeAuthDomain(cleanEnv(bundledConfig.authDomain));
+  const effectiveAuthDomain = envAuthDomain || bundledAuthDomain;
   configSource =
-    envAuthDomain && envAuthDomain !== normalizeAuthDomain(cleanEnv(bundledConfig.authDomain))
+    envAuthDomain && envAuthDomain !== bundledAuthDomain
       ? 'bundled+authDomain-override'
       : 'bundled';
 
   resolvedConfig = {
-    apiKey: envApiKey || cleanEnv(bundledConfig.apiKey),
+    apiKey: envApiKey || bundledApiKey,
     authDomain: effectiveAuthDomain,
     projectId: envProjectId || bundledProjectId,
     storageBucket: envStorageBucket || cleanEnv(bundledConfig.storageBucket),
     messagingSenderId: envMessagingSenderId || bundledSenderId,
-    appId: envAppId || cleanEnv(bundledConfig.appId),
+    appId: envAppId || bundledAppId,
     measurementId: envMeasurementId || cleanEnv(bundledConfig.measurementId) || undefined,
   };
 

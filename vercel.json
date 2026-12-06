@@ -64,11 +64,11 @@
   "rewrites": [
     {
       "source": "/__/auth/:path*",
-      "destination": "https://formidable-parser-t5xj8.firebaseapp.com/__/auth/:path*"
+      "destination": "https://ludo-consulting-technova.firebaseapp.com/__/auth/:path*"
     },
     {
       "source": "/__/firebase/init.json",
-      "destination": "https://formidable-parser-t5xj8.firebaseapp.com/__/firebase/init.json"
+      "destination": "https://ludo-consulting-technova.firebaseapp.com/__/firebase/init.json"
     },
     {
       "source": "/manifest.json",
