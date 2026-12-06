@@ -1,9 +1,21 @@
 import type { Request, Response, NextFunction } from 'express';
 import type { DecodedIdToken } from 'firebase-admin/auth';
+import { eq } from 'drizzle-orm';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import { getOrCreateProfile } from '../db/repository.ts';
+import { db } from '../db/index.ts';
+import { auditLogs, profiles } from '../db/schema.ts';
+import {
+  hasAnyPermission,
+  hasPermission,
+  normalizeRole,
+  type Permission,
+  type UserRole,
+} from '../lib/rbac.ts';
 
-export type UserRole = 'admin' | 'instructor' | 'student' | 'customer';
+export type { UserRole, Permission };
+
+export type AccountStatus = 'active' | 'suspended' | 'restricted';
 
 export interface ProfileRecord {
   id: number;
@@ -13,6 +25,8 @@ export interface ProfileRecord {
   phone: string | null;
   avatarUrl: string | null;
   role: string;
+  accountStatus: string;
+  lastLoginAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -20,6 +34,61 @@ export interface ProfileRecord {
 export interface AuthRequest extends Request {
   firebaseUser?: DecodedIdToken;
   profile?: ProfileRecord;
+}
+
+const LAST_LOGIN_THROTTLE_MS = 15 * 60 * 1000;
+const lastLoginTouchCache = new Map<number, number>();
+
+// Safe write endpoints allowed even when an account is in read-only `restricted` mode
+const RESTRICTED_SAFE_WRITE_PATHS = new Set(['/api/notifications/read-all']);
+
+function touchLastLoginAsync(profileId: number) {
+  const now = Date.now();
+  const prev = lastLoginTouchCache.get(profileId) || 0;
+  if (now - prev < LAST_LOGIN_THROTTLE_MS) return;
+  lastLoginTouchCache.set(profileId, now);
+  if (lastLoginTouchCache.size > 5000) {
+    const oldest = lastLoginTouchCache.keys().next().value;
+    if (oldest !== undefined) lastLoginTouchCache.delete(oldest);
+  }
+  void db
+    .update(profiles)
+    .set({ lastLoginAt: new Date(now) })
+    .where(eq(profiles.id, profileId))
+    .catch(() => {
+      // Best-effort activity timestamp
+    });
+}
+
+function logBlockedAccessAsync(params: {
+  req: Request;
+  profile: ProfileRecord;
+  action: 'auth.suspended_blocked' | 'auth.restricted_blocked' | 'auth.permission_denied';
+  summary: string;
+  metadata?: Record<string, unknown>;
+}) {
+  void db
+    .insert(auditLogs)
+    .values({
+      actorId: params.profile.id,
+      actorEmail: params.profile.email,
+      actorRole: params.profile.role,
+      action: params.action,
+      entityType: 'auth',
+      entityId: String(params.profile.id),
+      summary: params.summary,
+      metadata: {
+        method: params.req.method,
+        path: params.req.path,
+        ...(params.metadata || {}),
+      },
+      ipAddress: params.req.ip || '',
+      userAgent: String(params.req.headers['user-agent'] || '').slice(0, 220),
+      severity: params.action === 'auth.suspended_blocked' ? 'warning' : 'info',
+    })
+    .catch(() => {
+      // Never block HTTP response if audit logging transiently fails
+    });
 }
 
 export const requireAuth = async (req: AuthRequest, res: Response, next: NextFunction) => {
@@ -44,11 +113,54 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
       fullName: decoded.name || '',
       avatarUrl: decoded.picture || '',
     });
+
+    const accountStatus = (profile.accountStatus || 'active').toLowerCase();
+
+    // 1. Suspended accounts are strictly blocked on ALL authenticated routes.
+    if (accountStatus === 'suspended') {
+      logBlockedAccessAsync({
+        req,
+        profile,
+        action: 'auth.suspended_blocked',
+        summary: `Accès refusé (compte suspendu) : ${profile.email} sur ${req.method} ${req.path}`,
+      });
+      return res.status(403).json({
+        code: 'ACCOUNT_SUSPENDED',
+        error:
+          'Votre compte est actuellement suspendu. Veuillez contacter l’administration LUDO_CONSULTING.',
+      });
+    }
+
+    // 2. Restricted accounts may read their own dashboard/history (GET/HEAD) but cannot perform
+    // sensitive mutations (orders, payments, enrollments, uploads, live room writes, downloads).
+    const isReadMethod = req.method === 'GET' || req.method === 'HEAD';
+    const isRestrictedWrite = !isReadMethod && !RESTRICTED_SAFE_WRITE_PATHS.has(req.path);
+    const isRestrictedDownload =
+      req.path.startsWith('/api/downloads/') || req.path.startsWith('/api/live/rooms/');
+
+    if (accountStatus === 'restricted' && (isRestrictedWrite || isRestrictedDownload)) {
+      logBlockedAccessAsync({
+        req,
+        profile,
+        action: 'auth.restricted_blocked',
+        summary: `Action bloquée (compte restreint) : ${profile.email} sur ${req.method} ${req.path}`,
+      });
+      return res.status(403).json({
+        code: 'ACCOUNT_RESTRICTED',
+        error:
+          'Votre compte est en mode restreint (lecture seule). Cette opération nécessite une levée de restriction par l’administration.',
+      });
+    }
+
     req.firebaseUser = decoded;
     req.profile = profile;
+    touchLastLoginAsync(profile.id);
     return next();
   } catch (error) {
-    console.error('Auth verification failed:', error);
+    console.error(
+      'Auth verification failed:',
+      error instanceof Error ? error.message : String(error)
+    );
     return res.status(401).json({ error: 'Session expirée ou jeton invalide. Reconnectez-vous.' });
   }
 };
@@ -64,16 +176,40 @@ export const optionalAuth = async (req: AuthRequest, _res: Response, next: NextF
   try {
     const decoded = await adminAuth.verifyIdToken(token);
     if (decoded.email) {
-      req.firebaseUser = decoded;
-      req.profile = await getOrCreateProfile({
+      const profile = await getOrCreateProfile({
         uid: decoded.uid,
         email: decoded.email,
         fullName: decoded.name || '',
         avatarUrl: decoded.picture || '',
       });
+      // Suspended accounts are never treated as authenticated on optional routes.
+      if ((profile.accountStatus || 'active').toLowerCase() !== 'suspended') {
+        req.firebaseUser = decoded;
+        req.profile = profile;
+      }
     }
   } catch {
     // Proceed as anonymous visitor on optional routes
+  }
+  return next();
+};
+
+export const requireActiveAccount = (req: AuthRequest, res: Response, next: NextFunction) => {
+  if (!req.profile) {
+    return res.status(401).json({ error: 'Authentification requise.' });
+  }
+  const status = (req.profile.accountStatus || 'active').toLowerCase();
+  if (status === 'suspended') {
+    return res.status(403).json({
+      code: 'ACCOUNT_SUSPENDED',
+      error: 'Votre compte est suspendu.',
+    });
+  }
+  if (status === 'restricted') {
+    return res.status(403).json({
+      code: 'ACCOUNT_RESTRICTED',
+      error: 'Votre compte est restreint et ne peut pas exécuter cette opération sensible.',
+    });
   }
   return next();
 };
@@ -83,9 +219,60 @@ export const requireRole = (allowedRoles: UserRole[]) => {
     if (!req.profile) {
       return res.status(401).json({ error: 'Authentification requise.' });
     }
-    if (!allowedRoles.includes(req.profile.role as UserRole)) {
+    const role = normalizeRole(req.profile.role);
+    // Primary admin always retains access to role-protected routes where admin is included.
+    if (!allowedRoles.includes(role)) {
+      logBlockedAccessAsync({
+        req,
+        profile: req.profile,
+        action: 'auth.permission_denied',
+        summary: `Rôle insuffisant (${role}) sur ${req.method} ${req.path}`,
+        metadata: { requiredRoles: allowedRoles },
+      });
       return res.status(403).json({
         error: 'Accès refusé : vous ne disposez pas des permissions nécessaires pour cette action.',
+      });
+    }
+    return next();
+  };
+};
+
+export const requirePermission = (permission: Permission) => {
+  return (req: AuthRequest, res: Response, next: NextFunction) => {
+    if (!req.profile) {
+      return res.status(401).json({ error: 'Authentification requise.' });
+    }
+    if (!hasPermission(req.profile.role, permission)) {
+      logBlockedAccessAsync({
+        req,
+        profile: req.profile,
+        action: 'auth.permission_denied',
+        summary: `Permission refusée (${permission}) pour ${req.profile.role} sur ${req.method} ${req.path}`,
+        metadata: { requiredPermission: permission },
+      });
+      return res.status(403).json({
+        error: 'Accès refusé : permission serveur insuffisante pour cette opération.',
+      });
+    }
+    return next();
+  };
+};
+
+export const requireAnyPermission = (permissions: readonly Permission[]) => {
+  return (req: AuthRequest, res: Response, next: NextFunction) => {
+    if (!req.profile) {
+      return res.status(401).json({ error: 'Authentification requise.' });
+    }
+    if (!hasAnyPermission(req.profile.role, permissions)) {
+      logBlockedAccessAsync({
+        req,
+        profile: req.profile,
+        action: 'auth.permission_denied',
+        summary: `Permissions refusées (${permissions.join('|')}) pour ${req.profile.role} sur ${req.method} ${req.path}`,
+        metadata: { requiredAnyPermissions: permissions },
+      });
+      return res.status(403).json({
+        error: 'Accès refusé : permissions serveur insuffisantes pour cette opération.',
       });
     }
     return next();

@@ -163,9 +163,10 @@ export async function loadEnrichedTransactions() {
 
   const itemsByOrder = new Map<number, string[]>();
   for (const li of allOrderItems) {
-    const prod = prodMap.get(li.productId);
+    const prod = li.productId !== null ? prodMap.get(li.productId) : undefined;
     const list = itemsByOrder.get(li.orderId) || [];
-    list.push(`${prod?.title || `Produit #${li.productId}`}${li.quantity > 1 ? ` ×${li.quantity}` : ''}`);
+    const label = prod?.title || li.itemTitle || (li.productId !== null ? `Produit #${li.productId}` : 'Article');
+    list.push(`${label}${li.quantity > 1 ? ` ×${li.quantity}` : ''}`);
     itemsByOrder.set(li.orderId, list);
   }
 
@@ -184,7 +185,7 @@ export async function loadEnrichedTransactions() {
   }
 
   return allPayments.map((p) => {
-    const user = profMap.get(p.userId);
+    const user = p.userId !== null ? profMap.get(p.userId) : undefined;
     const ord = p.orderId ? ordMap.get(p.orderId) : undefined;
     const enr = p.enrollmentId ? enrMap.get(p.enrollmentId) : undefined;
     const crs = enr ? crsMap.get(enr.courseId) : undefined;
@@ -1375,7 +1376,10 @@ export function registerAdminFintechRoutes(app: Express): void {
             .filter((li) => li.orderId === o.id)
             .map((li) => ({
               ...li,
-              productTitle: prodMap.get(li.productId)?.title || `Produit #${li.productId}`,
+              productTitle:
+                (li.productId !== null ? prodMap.get(li.productId)?.title : undefined) ||
+                li.itemTitle ||
+                (li.productId !== null ? `Produit #${li.productId}` : 'Article'),
             })),
         })),
         enrollments: uEnrs.map((e) => ({

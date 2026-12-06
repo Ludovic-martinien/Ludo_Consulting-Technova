@@ -565,14 +565,18 @@ export function HomePage() {
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-center">
           <div className="lg:col-span-4 h-full">
             <MediaFrame
-              src={BRAND_MEDIA.founderPortrait}
+              src={BRAND_MEDIA.founderPortrait || BRAND_MEDIA.mentoringWorkshop}
               alt={
-                lang === 'fr'
-                  ? 'Portrait officiel du fondateur de LUDO_CONSULTING - TECHOVA'
-                  : 'Official portrait of the founder of LUDO_CONSULTING - TECHOVA'
+                BRAND_MEDIA.founderPortrait
+                  ? lang === 'fr'
+                    ? 'Portrait officiel du fondateur de LUDO_CONSULTING - TECHOVA'
+                    : 'Official portrait of the founder of LUDO_CONSULTING - TECHOVA'
+                  : lang === 'fr'
+                    ? 'Équipe et mentorat technique LUDO_CONSULTING - TECHOVA à Libreville'
+                    : 'LUDO_CONSULTING - TECHOVA technical mentoring team in Libreville'
               }
               aspectClass="aspect-[4/3] lg:aspect-[3/4] lg:h-full"
-              imgClassName="object-top"
+              imgClassName={BRAND_MEDIA.founderPortrait ? 'object-top' : 'object-[center_20%]'}
             />
           </div>
           <div className="lg:col-span-8 p-8 sm:p-10 lg:p-12 space-y-5">

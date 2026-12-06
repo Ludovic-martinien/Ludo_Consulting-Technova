@@ -188,17 +188,48 @@ export function AboutPage() {
           <div className="lg:col-span-5">
             <figure className="space-y-3">
               <div className="rounded-2xl overflow-hidden border border-slate-200 bg-white">
-                <MediaFrame
-                  src={BRAND_MEDIA.founderPortrait}
-                  alt={
-                    isFr
-                      ? 'Portrait officiel du fondateur de LUDO_CONSULTING - TECHOVA dans ses bureaux à Libreville'
-                      : 'Official portrait of the founder of LUDO_CONSULTING - TECHOVA in Libreville'
-                  }
-                  fallbackLabel="Fondateur — LUDO_CONSULTING - TECHOVA"
-                  aspectClass="aspect-[3/4]"
-                  imgClassName="object-top"
-                />
+                {BRAND_MEDIA.founderPortrait ? (
+                  <MediaFrame
+                    src={BRAND_MEDIA.founderPortrait}
+                    alt={
+                      isFr
+                        ? 'Portrait officiel du fondateur de LUDO_CONSULTING - TECHOVA dans ses bureaux à Libreville'
+                        : 'Official portrait of the founder of LUDO_CONSULTING - TECHOVA in Libreville'
+                    }
+                    fallbackLabel="Fondateur — LUDO_CONSULTING - TECHOVA"
+                    aspectClass="aspect-[3/4]"
+                    imgClassName="object-top"
+                  />
+                ) : (
+                  <div
+                    className="aspect-[3/4] bg-[#0B132B] text-white flex flex-col items-center justify-center p-10 text-center relative overflow-hidden"
+                    role="img"
+                    aria-label={
+                      isFr
+                        ? 'Emplacement du portrait officiel du fondateur de LUDO_CONSULTING - TECHOVA'
+                        : 'Official founder portrait frame for LUDO_CONSULTING - TECHOVA'
+                    }
+                  >
+                    <img
+                      src="/assets/ludo-emblem-dark.png"
+                      alt=""
+                      aria-hidden="true"
+                      className="h-20 w-auto object-contain mb-6"
+                    />
+                    <div className="w-12 h-px bg-[#C5A059] mb-5" />
+                    <p className="font-display text-lg font-bold tracking-tight text-white">
+                      {isFr ? 'Fondateur & Directeur' : 'Founder & Director'}
+                    </p>
+                    <p className="text-xs font-mono tracking-[0.18em] text-[#C5A059] mt-1">
+                      LUDO_CONSULTING - TECHOVA
+                    </p>
+                    <p className="text-xs text-slate-400 mt-5 max-w-[26ch] leading-relaxed">
+                      {isFr
+                        ? 'Portrait officiel en attente de la photo de référence.'
+                        : 'Official portrait awaiting reference photo.'}
+                    </p>
+                  </div>
+                )}
               </div>
               <figcaption className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-500">
                 <span className="font-semibold text-[#0B132B]">
@@ -282,11 +313,11 @@ export function AboutPage() {
         <figure className="mt-12 space-y-3">
           <div className="rounded-2xl overflow-hidden border border-slate-200 bg-white">
             <MediaFrame
-              src={BRAND_MEDIA.founderMentoring}
+              src={BRAND_MEDIA.mentoringWorkshop}
               alt={
                 isFr
-                  ? 'Le fondateur de LUDO_CONSULTING accompagnant deux jeunes développeurs gabonais sur un projet logiciel à Libreville'
-                  : 'Founder of LUDO_CONSULTING mentoring two young Gabonese software developers in Libreville'
+                  ? 'Atelier de mentorat technique avec des développeurs gabonais de LUDO_CONSULTING à Libreville'
+                  : 'Technical mentoring workshop with young Gabonese developers at LUDO_CONSULTING in Libreville'
               }
               aspectClass="aspect-[16/9]"
               imgClassName="object-[center_18%]"

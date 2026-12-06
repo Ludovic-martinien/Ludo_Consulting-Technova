@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { and, asc, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
-import { db } from '../../db/index.ts';
+import { db, isTransientSqlConnectionError } from '../../db/index.ts';
 import {
   aiAgentPermissions,
   aiAgents,
@@ -1817,14 +1817,24 @@ export async function runDueAiSchedules(): Promise<{
 export function startAiBackgroundWorker(): void {
   if (workerTimer) return;
   // Seed lazily right after boot
-  void ensureAiManagerSeeded().catch((err) =>
-    console.error('AI Manager initial seed error:', err)
-  );
+  void ensureAiManagerSeeded().catch((err) => {
+    const message = err instanceof Error ? err.message : String(err);
+    if (isTransientSqlConnectionError(err)) {
+      console.log(`[ai-worker] Initial seed deferred during SQL reconnect (${message}).`);
+      return;
+    }
+    console.error(`AI Manager initial seed error: ${message}`);
+  });
   // Check due schedules & queued missions every 60 seconds
   workerTimer = setInterval(() => {
-    void runDueAiSchedules().catch((err) =>
-      console.error('AI background worker tick error:', err)
-    );
+    void runDueAiSchedules().catch((err) => {
+      const message = err instanceof Error ? err.message : String(err);
+      if (isTransientSqlConnectionError(err)) {
+        console.log(`[ai-worker] Tick deferred during SQL reconnect (${message}).`);
+        return;
+      }
+      console.error(`AI background worker tick error: ${message}`);
+    });
   }, 60_000);
   // Do not block graceful Node exit
   if (typeof workerTimer.unref === 'function') {

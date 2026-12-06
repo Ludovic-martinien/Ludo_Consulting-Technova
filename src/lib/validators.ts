@@ -47,6 +47,8 @@ export const paymentMethodEnum = z.enum([
   'moov_money',
   'bank_card',
   'bank_transfer',
+  'saspay',
+  'cash',
   'other',
 ]);
 
@@ -61,7 +63,16 @@ export const paymentStatusEnum = z.enum([
   'refunded',
 ]);
 
-export const roleEnum = z.enum(['admin', 'instructor', 'student', 'customer']);
+export const roleEnum = z.enum([
+  'admin',
+  'sales_manager',
+  'sales_agent',
+  'cashier',
+  'finance_manager',
+  'instructor',
+  'student',
+  'customer',
+]);
 
 export const createEnrollmentSchema = z.object({
   courseId: z.number().int().positive(),
@@ -126,7 +137,45 @@ export const reviewPaymentSchema = z.object({
   adminNote: z.string().trim().max(600).optional().default(''),
   verifiedByBankCheck: z.boolean().optional().default(false),
   beneficiaryId: z.number().int().positive().nullable().optional(),
+  refundProofReference: z.string().trim().max(160).optional().default(''),
+  refundProofFileId: z.number().int().positive().nullable().optional(),
 });
+
+export const createRefundRequestSchema = z.object({
+  paymentId: z.number().int().positive(),
+  amount: z.number().int().positive().optional(),
+  refundMethod: z
+    .enum([
+      'saspay_dashboard',
+      'airtel_money',
+      'moov_money',
+      'bank_transfer',
+      'cash',
+      'manual_transfer',
+    ])
+    .default('manual_transfer'),
+  reason: z.string().trim().min(5, 'Motif du remboursement requis (5 caractères min.)').max(1000),
+});
+
+export const refundNoteSchema = z.object({
+  note: z.string().trim().max(1000).optional().default(''),
+});
+
+export const confirmRefundSchema = z
+  .object({
+    providerRefundReference: z.string().trim().max(160).optional().default(''),
+    proofFileId: z.number().int().positive().nullable().optional(),
+    note: z.string().trim().max(1000).optional().default(''),
+  })
+  .refine(
+    (data) =>
+      (data.providerRefundReference && data.providerRefundReference.trim().length >= 3) ||
+      Boolean(data.proofFileId && data.proofFileId > 0),
+    {
+      message:
+        'Une référence de remboursement vérifiée (3 car. min.) ou une pièce justificative (proofFileId) est obligatoire pour confirmer un remboursement.',
+    }
+  );
 
 export const courseInputSchema = z.object({
   title: z.string().trim().min(3).max(200),

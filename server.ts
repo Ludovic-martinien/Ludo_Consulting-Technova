@@ -1,32 +1,53 @@
 import 'dotenv/config';
 import express, { type Request, type Response, type NextFunction } from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { db } from './src/db/index.ts';
 import {
   contactMessages,
   courses,
   courseSessions,
+  customers,
   enrollments,
   lessons,
   notifications,
   orderItems,
   orders,
   payments,
+  paymentWebhookEvents,
   products,
   profiles,
   resources,
   serviceRequests,
   services,
   siteSettings,
+  storedFiles,
   testimonials,
 } from './src/db/schema.ts';
 import { createUserNotification, getMainSiteSettings } from './src/db/repository.ts';
-import { optionalAuth, requireAuth, requireRole, type AuthRequest } from './src/middleware/auth.ts';
+import {
+  optionalAuth,
+  requireAuth,
+  requirePermission,
+  requireRole,
+  type AuthRequest,
+} from './src/middleware/auth.ts';
 import { createRateLimiter } from './src/middleware/rateLimit.ts';
+import { getRolePermissions } from './src/lib/rbac.ts';
+import {
+  applyPaymentStatusTransition,
+  PaymentEngineError,
+  recordAmountOrCurrencyMismatchAlert,
+  verifySignedWebhook,
+} from './src/lib/payments/paymentEngine.ts';
+import {
+  mapProviderStatusToDb,
+  parseExactXafAmount,
+} from './src/lib/payments/paymentStateMachine.ts';
 import {
   generateReference,
   PRIVATE_STORAGE_DIR,
@@ -34,7 +55,6 @@ import {
   signDownloadToken,
   slugify,
   verifyDownloadToken,
-  verifyWebhookSignature,
 } from './src/lib/security.ts';
 import {
   contactMessageSchema,
@@ -65,6 +85,7 @@ import {
 import { registerAdminFintechRoutes } from './src/server/adminFintechRoutes.ts';
 import { registerAiManagerRoutes } from './src/server/aiManagerRoutes.ts';
 import { registerLiveClassRoutes } from './src/server/liveClassRoutes.ts';
+import { registerRefundAndSecurityRoutes } from './src/server/refundAndSecurityRoutes.ts';
 import { liveHub } from './src/lib/liveClass/hub.ts';
 import {
   computePaymentExpiry,
@@ -199,7 +220,11 @@ async function startServer() {
     },
   });
   app.use((req, res, next) => {
-    if (req.method === 'POST' && /^\/api\/payments\/\d+\/submit-proof\/?$/.test(req.path)) {
+    if (
+      req.method === 'POST' &&
+      (/^\/api\/payments\/\d+\/submit-proof\/?$/.test(req.path) ||
+        /^\/api\/files\/private\/?$/.test(req.path))
+    ) {
       return next();
     }
     return defaultJsonParser(req, res, next);
@@ -763,7 +788,10 @@ async function startServer() {
   // AUTHENTICATED CLIENT & LEARNER ROUTES (STRICT OWNERSHIP ISOLATION)
   // =========================================================================
   app.get('/api/me', requireAuth, async (req: AuthRequest, res) => {
-    return res.json(req.profile);
+    return res.json({
+      ...req.profile!,
+      permissions: getRolePermissions(req.profile!.role),
+    });
   });
 
   app.patch('/api/me', requireAuth, async (req: AuthRequest, res) => {
@@ -815,13 +843,15 @@ async function startServer() {
         ]);
 
       const orderIds = userOrders.map((o) => o.id);
-      const itemsWithProducts =
+      const rawItemsWithProducts =
         orderIds.length > 0
           ? await db
               .select({
                 id: orderItems.id,
                 orderId: orderItems.orderId,
+                itemType: orderItems.itemType,
                 productId: orderItems.productId,
+                itemTitle: orderItems.itemTitle,
                 quantity: orderItems.quantity,
                 unitPrice: orderItems.unitPrice,
                 subtotal: orderItems.subtotal,
@@ -831,9 +861,16 @@ async function startServer() {
                 fileFormat: products.fileFormat,
               })
               .from(orderItems)
-              .innerJoin(products, eq(orderItems.productId, products.id))
+              .leftJoin(products, eq(orderItems.productId, products.id))
               .where(inArray(orderItems.orderId, orderIds))
           : [];
+      const itemsWithProducts = rawItemsWithProducts.map((it) => ({
+        ...it,
+        productTitle: it.productTitle || it.itemTitle || 'Article',
+        productSlug: it.productSlug || '',
+        productCategory: it.productCategory || it.itemType || 'product',
+        fileFormat: it.fileFormat || '',
+      }));
 
       const courseIds = [...new Set(userEnrollments.map((e) => e.courseId))];
       const [courseRows, sessionRows, lessonRows, resourceRows] =
@@ -1468,78 +1505,318 @@ async function startServer() {
   });
 
   // =========================================================================
-  // PAYMENT AGGREGATOR WEBHOOK ENDPOINT (PREPARED FOR FUTURE ACTIVATION)
+  // PAYMENT AGGREGATOR WEBHOOK ENDPOINT (HMAC-SHA256, REPLAY-GUARDED, IDEMPOTENT)
   // =========================================================================
   app.post('/api/webhooks/payment', webhookLimiter, async (req, res) => {
-    if (!process.env.PAYMENT_WEBHOOK_SECRET?.trim()) {
+    const timestampHeader = req.header('x-webhook-timestamp');
+    const saspayEventHeader = req.header('x-webhook-event');
+    const rawProvider =
+      typeof req.body?.provider === 'string' && req.body.provider.trim()
+        ? req.body.provider.trim().toLowerCase()
+        : timestampHeader || saspayEventHeader
+          ? 'saspay'
+          : 'aggregator';
+
+    const isSasPay = rawProvider === 'saspay';
+    const configuredSecret = isSasPay
+      ? process.env.SASPAY_WEBHOOK_SECRET?.trim() || process.env.PAYMENT_WEBHOOK_SECRET?.trim() || ''
+      : process.env.PAYMENT_WEBHOOK_SECRET?.trim() || '';
+
+    if (!configuredSecret) {
       return res.status(503).json({
         error:
-          'Agrégateur de paiement non encore contractualisé/configuré. Utilisez la validation manuelle dans le tableau de bord administrateur.',
+          'Agrégateur de paiement non encore configuré (secret webhook manquant). Utilisez la validation manuelle dans le tableau de bord administrateur.',
       });
     }
 
     const rawBody = (req as Request & { rawBody?: string }).rawBody || '';
-    const signature = req.header('x-ludo-signature') || req.header('x-webhook-signature');
-    if (!verifyWebhookSignature(rawBody, signature)) {
-      return res.status(401).json({ error: 'Signature webhook invalide.' });
+    const signature = req.header('x-webhook-signature') || req.header('x-ludo-signature');
+    const sigCheck = verifySignedWebhook({
+      rawBody,
+      signatureHeader: signature,
+      timestampHeader,
+      secret: configuredSecret,
+      requireTimestamp: Boolean(isSasPay && process.env.SASPAY_WEBHOOK_SECRET?.trim()),
+      maxAgeSeconds: 300,
+    });
+
+    if (!sigCheck.valid) {
+      return res.status(401).json({
+        error: 'Signature webhook invalide ou expirée.',
+        reason: sigCheck.reason,
+      });
     }
 
-    const transactionReference =
-      typeof req.body?.transaction_reference === 'string' ? req.body.transaction_reference.trim() : '';
-    const status = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
+    const payloadObj =
+      req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const nestedData =
+      payloadObj.data && typeof payloadObj.data === 'object'
+        ? (payloadObj.data as Record<string, unknown>)
+        : {};
+    const nestedMeta =
+      nestedData.metadata && typeof nestedData.metadata === 'object'
+        ? (nestedData.metadata as Record<string, unknown>)
+        : {};
 
-    if (!transactionReference || !['paid', 'failed', 'cancelled', 'refunded'].includes(status)) {
-      return res.status(400).json({ error: 'Charge utile webhook incomplète ou statut non supporté.' });
+    const eventType = String(
+      saspayEventHeader || payloadObj.event || payloadObj.event_type || 'payment.update'
+    )
+      .trim()
+      .slice(0, 120);
+
+    const transactionReference = String(
+      payloadObj.transaction_reference ||
+        nestedMeta.transaction_reference ||
+        nestedData.merchant_reference ||
+        nestedData.external_reference ||
+        ''
+    ).trim();
+
+    const providerReference = String(
+      payloadObj.provider_reference ||
+        nestedData.reference ||
+        nestedData.transaction_id ||
+        nestedData.id ||
+        ''
+    ).trim();
+
+    const checkoutSessionId = String(
+      payloadObj.checkout_session_id || nestedData.checkout_session_id || ''
+    ).trim();
+
+    const rawStatus =
+      payloadObj.status ?? nestedData.status ?? saspayEventHeader ?? payloadObj.event ?? '';
+    const mappedStatus = mapProviderStatusToDb(rawStatus);
+
+    if ((!transactionReference && !providerReference && !checkoutSessionId) || !mappedStatus) {
+      return res.status(400).json({
+        error: 'Charge utile webhook incomplète ou statut non supporté.',
+      });
     }
 
+    const explicitEventId = String(
+      req.header('x-webhook-id') || payloadObj.event_id || payloadObj.id || ''
+    ).trim();
+    const eventKey = explicitEventId
+      ? explicitEventId.slice(0, 160)
+      : crypto
+          .createHash('sha256')
+          .update(
+            `${rawProvider}|${eventType}|${transactionReference}|${providerReference}|${String(rawStatus)}|${sigCheck.parsedTimestamp ?? ''}`
+          )
+          .digest('hex');
+
+    let webhookEventId: number | null = null;
     try {
+      const insertedEvents = await db
+        .insert(paymentWebhookEvents)
+        .values({
+          provider: rawProvider,
+          eventKey,
+          eventType,
+          providerReference: providerReference || transactionReference,
+          signatureValid: true,
+          webhookTimestamp: sigCheck.parsedTimestamp,
+          payload: payloadObj,
+          processingStatus: 'received',
+        })
+        .onConflictDoNothing({
+          target: [paymentWebhookEvents.provider, paymentWebhookEvents.eventKey],
+        })
+        .returning({ id: paymentWebhookEvents.id });
+
+      if (insertedEvents.length === 0) {
+        return res.json({ received: true, deduplicated: true });
+      }
+      webhookEventId = insertedEvents[0].id;
+
+      const lookupConditions = [];
+      if (transactionReference) {
+        lookupConditions.push(eq(payments.transactionReference, transactionReference));
+      }
+      if (providerReference) {
+        lookupConditions.push(eq(payments.providerReference, providerReference));
+      }
+      if (checkoutSessionId) {
+        lookupConditions.push(eq(payments.providerCheckoutId, checkoutSessionId));
+      }
+
       const [payment] = await db
         .select()
         .from(payments)
-        .where(eq(payments.transactionReference, transactionReference))
+        .where(lookupConditions.length === 1 ? lookupConditions[0] : or(...lookupConditions))
         .limit(1);
 
       if (!payment) {
+        await db
+          .update(paymentWebhookEvents)
+          .set({
+            processingStatus: 'ignored',
+            errorMessage: 'Transaction inconnue.',
+            processedAt: new Date(),
+          })
+          .where(eq(paymentWebhookEvents.id, webhookEventId));
         return res.status(404).json({ error: 'Transaction inconnue.' });
       }
 
-      // Verify server-side amount if provided by aggregator
-      if (typeof req.body?.amount === 'number' && req.body.amount !== payment.amount) {
-        return res.status(400).json({ error: 'Montant incohérent avec la transaction enregistrée.' });
+      // Strict exact integer XAF amount check (handles both 25000 and "25000.00"; rejects "25000.50")
+      const reportedAmountRaw =
+        payloadObj.amount !== undefined ? payloadObj.amount : nestedData.amount;
+      const reportedCurrencyRaw =
+        payloadObj.currency !== undefined ? payloadObj.currency : nestedData.currency;
+
+      if (reportedAmountRaw !== undefined && reportedAmountRaw !== null && reportedAmountRaw !== '') {
+        const parsedAmount = parseExactXafAmount(reportedAmountRaw);
+        if (parsedAmount === null || parsedAmount !== payment.amount) {
+          await recordAmountOrCurrencyMismatchAlert({
+            payment,
+            provider: rawProvider,
+            reportedAmount: reportedAmountRaw,
+            reportedCurrency: reportedCurrencyRaw ?? payment.currency,
+            eventType,
+          });
+          await db
+            .update(paymentWebhookEvents)
+            .set({
+              paymentId: payment.id,
+              processingStatus: 'rejected',
+              errorMessage: `Montant incohérent : reçu ${String(reportedAmountRaw)}, attendu ${payment.amount}.`,
+              processedAt: new Date(),
+            })
+            .where(eq(paymentWebhookEvents.id, webhookEventId));
+          return res.status(400).json({ error: 'Montant incohérent avec la transaction enregistrée.' });
+        }
       }
 
-      await db.transaction(async (tx) => {
-        await tx
-          .update(payments)
+      if (
+        typeof reportedCurrencyRaw === 'string' &&
+        reportedCurrencyRaw.trim() !== '' &&
+        reportedCurrencyRaw.trim().toUpperCase() !== (payment.currency || 'XAF').toUpperCase()
+      ) {
+        await recordAmountOrCurrencyMismatchAlert({
+          payment,
+          provider: rawProvider,
+          reportedAmount: reportedAmountRaw ?? payment.amount,
+          reportedCurrency: reportedCurrencyRaw,
+          eventType,
+        });
+        await db
+          .update(paymentWebhookEvents)
           .set({
-            paymentStatus: status,
-            provider: typeof req.body?.provider === 'string' ? req.body.provider : 'aggregator',
-            paidAt: status === 'paid' ? new Date() : payment.paidAt,
-            updatedAt: new Date(),
+            paymentId: payment.id,
+            processingStatus: 'rejected',
+            errorMessage: `Devise incohérente : reçue ${reportedCurrencyRaw}, attendue ${payment.currency}.`,
+            processedAt: new Date(),
           })
-          .where(eq(payments.id, payment.id));
+          .where(eq(paymentWebhookEvents.id, webhookEventId));
+        return res.status(400).json({ error: 'Devise incohérente avec la transaction enregistrée.' });
+      }
 
-        if (payment.orderId) {
-          await tx
-            .update(orders)
-            .set({ orderStatus: status, updatedAt: new Date() })
-            .where(eq(orders.id, payment.orderId));
-        }
+      const refundRef = String(
+        payloadObj.refund_reference || nestedData.refund_reference || ''
+      ).trim();
 
-        if (payment.enrollmentId) {
-          await tx
-            .update(enrollments)
-            .set({
-              paymentStatus: status,
-              enrollmentStatus: status === 'paid' ? 'active' : 'pending',
-              updatedAt: new Date(),
-            })
-            .where(eq(enrollments.id, payment.enrollmentId));
-        }
+      const providerEnv: 'manual' | 'sandbox' | 'live' =
+        process.env.SASPAY_ENV === 'live' && isSasPay
+          ? 'live'
+          : isSasPay
+            ? 'sandbox'
+            : 'manual';
+
+      const transition = await applyPaymentStatusTransition({
+        paymentId: payment.id,
+        nextStatus: mappedStatus,
+        source: 'webhook',
+        provider: rawProvider,
+        providerEnvironment: providerEnv,
+        providerReference: providerReference || undefined,
+        providerStatusRaw: String(rawStatus).slice(0, 120),
+        verifiedByBankCheck: mappedStatus === 'paid',
+        refundProofReference: mappedStatus === 'refunded' ? refundRef || undefined : undefined,
       });
 
-      return res.json({ received: true });
+      await db
+        .update(paymentWebhookEvents)
+        .set({
+          paymentId: payment.id,
+          processingStatus: 'processed',
+          processedAt: new Date(),
+        })
+        .where(eq(paymentWebhookEvents.id, webhookEventId));
+
+      // Idempotent user notification ONLY on genuine state transition
+      if (transition.changed && transition.payment.userId) {
+        const notifTitle =
+          mappedStatus === 'paid'
+            ? `Paiement confirmé (${transition.payment.transactionReference})`
+            : mappedStatus === 'refunded'
+              ? `Paiement remboursé (${transition.payment.transactionReference})`
+              : `Mise à jour paiement (${transition.payment.transactionReference})`;
+        const notifBody =
+          mappedStatus === 'paid'
+            ? transition.payment.orderId
+              ? 'Votre paiement a été confirmé par le prestataire. Vos produits sont désormais accessibles dans votre espace client.'
+              : 'Votre paiement a été confirmé par le prestataire. Votre accès à la formation est maintenant actif.'
+            : `Le statut de votre paiement est désormais « ${mappedStatus} ».`;
+        await createUserNotification({
+          userId: transition.payment.userId,
+          title: notifTitle,
+          message: notifBody,
+          kind: 'payment',
+        });
+      }
+
+      await writeAuditLog({
+        req,
+        actorEmail: `webhook:${rawProvider}`,
+        actorRole: 'system',
+        action: `webhook.payment_${mappedStatus}`,
+        entityType: 'payment',
+        entityId: payment.id,
+        summary: `Webhook ${rawProvider} (${eventType}) sur ${payment.transactionReference} : ${transition.previousStatus} → ${transition.nextStatus}${transition.changed ? '' : ' (idempotent)'}`,
+        metadata: {
+          webhookEventId,
+          provider: rawProvider,
+          eventType,
+          eventKey,
+          providerReference,
+          changed: transition.changed,
+          newlyConfirmed: transition.newlyConfirmed,
+        },
+        severity: transition.newlyConfirmed || mappedStatus === 'refunded' ? 'warning' : 'info',
+      });
+
+      return res.json({
+        received: true,
+        changed: transition.changed,
+        status: transition.nextStatus,
+      });
     } catch (error) {
+      if (error instanceof PaymentEngineError) {
+        if (webhookEventId) {
+          await db
+            .update(paymentWebhookEvents)
+            .set({
+              processingStatus: 'rejected',
+              errorMessage: error.message,
+              processedAt: new Date(),
+            })
+            .where(eq(paymentWebhookEvents.id, webhookEventId))
+            .catch(() => {});
+        }
+        return res.status(error.statusCode).json({ code: error.code, error: error.message });
+      }
+      if (webhookEventId) {
+        await db
+          .update(paymentWebhookEvents)
+          .set({
+            processingStatus: 'failed',
+            errorMessage: error instanceof Error ? error.message.slice(0, 400) : 'Erreur interne',
+            processedAt: new Date(),
+          })
+          .where(eq(paymentWebhookEvents.id, webhookEventId))
+          .catch(() => {});
+      }
       console.error('POST /api/webhooks/payment error:', error);
       return res.status(500).json({ error: 'Erreur de traitement webhook.' });
     }
@@ -1719,7 +1996,7 @@ async function startServer() {
   });
 
   // Users & Roles
-  app.get('/api/admin/users', ...adminOnly, async (_req, res) => {
+  app.get('/api/admin/users', requireAuth, requirePermission('users.read'), async (_req, res) => {
     try {
       const rows = await db.select().from(profiles).orderBy(desc(profiles.createdAt));
       return res.json(rows);
@@ -1729,34 +2006,59 @@ async function startServer() {
     }
   });
 
-  app.patch('/api/admin/users/:id/role', ...adminOnly, async (req: AuthRequest, res) => {
-    const id = parsePositiveInt(getParam(req, 'id'));
-    const roleParsed = roleEnum.safeParse(req.body?.role);
-    if (!id || !roleParsed.success) {
-      return res.status(400).json({ error: 'Identifiant ou rôle invalide.' });
-    }
-
-    try {
-      if (id === req.profile!.id && roleParsed.data !== 'admin') {
-        const admins = await db.select({ id: profiles.id }).from(profiles).where(eq(profiles.role, 'admin'));
-        if (admins.length <= 1) {
-          return res.status(400).json({
-            error: 'Action refusée : vous ne pouvez pas retirer le dernier rôle administrateur.',
-          });
-        }
+  app.patch(
+    '/api/admin/users/:id/role',
+    requireAuth,
+    requirePermission('users.manage_roles'),
+    async (req: AuthRequest, res) => {
+      const id = parsePositiveInt(getParam(req, 'id'));
+      const roleParsed = roleEnum.safeParse(req.body?.role);
+      if (!id || !roleParsed.success) {
+        return res.status(400).json({ error: 'Identifiant ou rôle invalide.' });
       }
-      const [updated] = await db
-        .update(profiles)
-        .set({ role: roleParsed.data, updatedAt: new Date() })
-        .where(eq(profiles.id, id))
-        .returning();
-      if (!updated) return res.status(404).json({ error: 'Utilisateur introuvable.' });
-      return res.json(updated);
-    } catch (error) {
-      console.error('PATCH /api/admin/users/:id/role error:', error);
-      return res.status(500).json({ error: 'Impossible de modifier le rôle.' });
+
+      try {
+        const [before] = await db
+          .select({ id: profiles.id, email: profiles.email, role: profiles.role })
+          .from(profiles)
+          .where(eq(profiles.id, id))
+          .limit(1);
+        if (!before) return res.status(404).json({ error: 'Utilisateur introuvable.' });
+
+        if (id === req.profile!.id && roleParsed.data !== 'admin') {
+          const admins = await db
+            .select({ id: profiles.id })
+            .from(profiles)
+            .where(eq(profiles.role, 'admin'));
+          if (admins.length <= 1) {
+            return res.status(400).json({
+              error: 'Action refusée : vous ne pouvez pas retirer le dernier rôle administrateur.',
+            });
+          }
+        }
+        const [updated] = await db
+          .update(profiles)
+          .set({ role: roleParsed.data, updatedAt: new Date() })
+          .where(eq(profiles.id, id))
+          .returning();
+
+        await writeAuditLog({
+          req,
+          action: 'user.role_updated',
+          entityType: 'profile',
+          entityId: updated.id,
+          summary: `Changement de rôle pour ${before.email} : ${before.role} → ${roleParsed.data}`,
+          metadata: { previousRole: before.role, nextRole: roleParsed.data },
+          severity: 'warning',
+        });
+
+        return res.json(updated);
+      } catch (error) {
+        console.error('PATCH /api/admin/users/:id/role error:', error);
+        return res.status(500).json({ error: 'Impossible de modifier le rôle.' });
+      }
     }
-  });
+  );
 
   // Courses, Sessions, Lessons, Resources
   app.get('/api/admin/courses', ...staffOnly, async (_req, res) => {
@@ -2152,7 +2454,7 @@ async function startServer() {
   });
 
   // Orders & Manual Payments Review
-  app.get('/api/admin/orders', ...adminOnly, async (_req, res) => {
+  app.get('/api/admin/orders', requireAuth, requirePermission('orders.read'), async (_req, res) => {
     try {
       const [orderRows, itemRows] = await Promise.all([
         db
@@ -2160,31 +2462,61 @@ async function startServer() {
             id: orders.id,
             orderNumber: orders.orderNumber,
             totalAmount: orders.totalAmount,
+            paidAmount: orders.paidAmount,
+            balanceDue: orders.balanceDue,
             currency: orders.currency,
             orderStatus: orders.orderStatus,
+            channel: orders.channel,
+            fulfillmentStatus: orders.fulfillmentStatus,
             notes: orders.notes,
             createdAt: orders.createdAt,
             userName: profiles.fullName,
             userEmail: profiles.email,
+            customerName: customers.fullName,
+            customerEmail: customers.email,
           })
           .from(orders)
-          .innerJoin(profiles, eq(orders.userId, profiles.id))
+          .leftJoin(profiles, eq(orders.userId, profiles.id))
+          .leftJoin(customers, eq(orders.customerId, customers.id))
           .orderBy(desc(orders.createdAt)),
         db
           .select({
             orderId: orderItems.orderId,
+            itemType: orderItems.itemType,
+            itemTitle: orderItems.itemTitle,
             productTitle: products.title,
             quantity: orderItems.quantity,
             unitPrice: orderItems.unitPrice,
             subtotal: orderItems.subtotal,
           })
           .from(orderItems)
-          .innerJoin(products, eq(orderItems.productId, products.id)),
+          .leftJoin(products, eq(orderItems.productId, products.id)),
       ]);
       return res.json(
         orderRows.map((o) => ({
-          ...o,
-          items: itemRows.filter((i) => i.orderId === o.id),
+          id: o.id,
+          orderNumber: o.orderNumber,
+          totalAmount: o.totalAmount,
+          paidAmount: o.paidAmount,
+          balanceDue: o.balanceDue,
+          currency: o.currency,
+          orderStatus: o.orderStatus,
+          channel: o.channel,
+          fulfillmentStatus: o.fulfillmentStatus,
+          notes: o.notes,
+          createdAt: o.createdAt,
+          userName: o.userName || o.customerName || 'Client invité',
+          userEmail: o.userEmail || o.customerEmail || '',
+          items: itemRows
+            .filter((i) => i.orderId === o.id)
+            .map((i) => ({
+              orderId: i.orderId,
+              itemType: i.itemType,
+              productTitle: i.productTitle || i.itemTitle || 'Article',
+              quantity: i.quantity,
+              unitPrice: i.unitPrice,
+              subtotal: i.subtotal,
+            })),
         }))
       );
     } catch (error) {
@@ -2193,181 +2525,224 @@ async function startServer() {
     }
   });
 
-  app.get('/api/admin/payments', ...adminOnly, async (_req, res) => {
-    try {
-      const rows = await db
-        .select({
-          id: payments.id,
-          userId: payments.userId,
-          orderId: payments.orderId,
-          enrollmentId: payments.enrollmentId,
-          provider: payments.provider,
-          transactionReference: payments.transactionReference,
-          clientProofReference: payments.clientProofReference,
-          clientProofNote: payments.clientProofNote,
-          amount: payments.amount,
-          currency: payments.currency,
-          paymentMethod: payments.paymentMethod,
-          paymentStatus: payments.paymentStatus,
-          adminNote: payments.adminNote,
-          paidAt: payments.paidAt,
-          createdAt: payments.createdAt,
-          userName: profiles.fullName,
-          userEmail: profiles.email,
-          userPhone: profiles.phone,
-        })
-        .from(payments)
-        .innerJoin(profiles, eq(payments.userId, profiles.id))
-        .orderBy(desc(payments.createdAt));
-      return res.json(rows);
-    } catch (error) {
-      console.error('GET /api/admin/payments error:', error);
-      return res.status(500).json({ error: 'Impossible de charger les paiements.' });
-    }
-  });
-
-  app.post('/api/admin/payments/:id/review', ...adminOnly, async (req: AuthRequest, res) => {
-    const id = parsePositiveInt(getParam(req, 'id'));
-    if (!id) return res.status(400).json({ error: 'Identifiant invalide.' });
-
-    const parsed = reviewPaymentSchema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: formatZodError(parsed.error) });
-
-    try {
-      const [payment] = await db.select().from(payments).where(eq(payments.id, id)).limit(1);
-      if (!payment) return res.status(404).json({ error: 'Paiement introuvable.' });
-
-      const decision = parsed.data.decision;
-
-      if (decision === 'note_only') {
-        const [updatedNote] = await db
-          .update(payments)
-          .set({
-            adminNote: parsed.data.adminNote || '',
-            reviewedBy: req.profile!.id,
-            ...(parsed.data.beneficiaryId !== undefined
-              ? { beneficiaryId: parsed.data.beneficiaryId }
-              : {}),
-            updatedAt: new Date(),
+  app.get(
+    '/api/admin/payments',
+    requireAuth,
+    requirePermission('payments.read'),
+    async (_req, res) => {
+      try {
+        const rows = await db
+          .select({
+            id: payments.id,
+            userId: payments.userId,
+            customerId: payments.customerId,
+            orderId: payments.orderId,
+            enrollmentId: payments.enrollmentId,
+            provider: payments.provider,
+            providerEnvironment: payments.providerEnvironment,
+            providerReference: payments.providerReference,
+            transactionReference: payments.transactionReference,
+            clientProofReference: payments.clientProofReference,
+            clientProofNote: payments.clientProofNote,
+            proofFileId: payments.proofFileId,
+            amount: payments.amount,
+            currency: payments.currency,
+            paymentMethod: payments.paymentMethod,
+            paymentStatus: payments.paymentStatus,
+            normalizedStatus: payments.normalizedStatus,
+            adminNote: payments.adminNote,
+            paidAt: payments.paidAt,
+            verifiedAt: payments.verifiedAt,
+            createdAt: payments.createdAt,
+            userName: profiles.fullName,
+            userEmail: profiles.email,
+            userPhone: profiles.phone,
+            customerName: customers.fullName,
+            customerEmail: customers.email,
+            customerPhone: customers.phoneNormalized,
           })
-          .where(eq(payments.id, payment.id))
-          .returning();
+          .from(payments)
+          .leftJoin(profiles, eq(payments.userId, profiles.id))
+          .leftJoin(customers, eq(payments.customerId, customers.id))
+          .orderBy(desc(payments.createdAt));
 
-        await writeAuditLog({
-          req,
-          action: 'payment.note_updated',
-          entityType: 'payment',
-          entityId: payment.id,
-          summary: `Commentaire administratif ajouté sur ${payment.transactionReference}`,
-          metadata: { adminNote: parsed.data.adminNote || '' },
-          severity: 'info',
-        });
-
-        return res.json({ payment: updatedNote, message: 'Commentaire administratif enregistré.' });
+        return res.json(
+          rows.map((r) => ({
+            id: r.id,
+            userId: r.userId,
+            customerId: r.customerId,
+            orderId: r.orderId,
+            enrollmentId: r.enrollmentId,
+            provider: r.provider,
+            providerEnvironment: r.providerEnvironment,
+            providerReference: r.providerReference,
+            transactionReference: r.transactionReference,
+            clientProofReference: r.clientProofReference,
+            clientProofNote: r.clientProofNote,
+            proofFileId: r.proofFileId,
+            amount: r.amount,
+            currency: r.currency,
+            paymentMethod: r.paymentMethod,
+            paymentStatus: r.paymentStatus,
+            normalizedStatus: r.normalizedStatus,
+            adminNote: r.adminNote,
+            paidAt: r.paidAt,
+            verifiedAt: r.verifiedAt,
+            createdAt: r.createdAt,
+            userName: r.userName || r.customerName || 'Client invité',
+            userEmail: r.userEmail || r.customerEmail || '',
+            userPhone: r.userPhone || r.customerPhone || '',
+          }))
+        );
+      } catch (error) {
+        console.error('GET /api/admin/payments error:', error);
+        return res.status(500).json({ error: 'Impossible de charger les paiements.' });
       }
+    }
+  );
 
-      const updated = await db.transaction(async (tx) => {
-        const [nextPayment] = await tx
-          .update(payments)
-          .set({
-            paymentStatus: decision,
-            reviewedBy: req.profile!.id,
-            adminNote: parsed.data.adminNote || '',
-            verifiedByBankCheck:
-              decision === 'paid' ? Boolean(parsed.data.verifiedByBankCheck ?? true) : false,
-            ...(parsed.data.beneficiaryId !== undefined
-              ? { beneficiaryId: parsed.data.beneficiaryId }
-              : {}),
-            paidAt: decision === 'paid' ? new Date() : null,
-            updatedAt: new Date(),
-          })
-          .where(eq(payments.id, payment.id))
-          .returning();
+  app.post(
+    '/api/admin/payments/:id/review',
+    requireAuth,
+    requirePermission('payments.review'),
+    async (req: AuthRequest, res) => {
+      const id = parsePositiveInt(getParam(req, 'id'));
+      if (!id) return res.status(400).json({ error: 'Identifiant invalide.' });
 
-        if (payment.orderId) {
-          await tx
-            .update(orders)
-            .set({ orderStatus: decision, updatedAt: new Date() })
-            .where(eq(orders.id, payment.orderId));
-        }
+      const parsed = reviewPaymentSchema.safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: formatZodError(parsed.error) });
 
-        if (payment.enrollmentId) {
-          await tx
-            .update(enrollments)
+      try {
+        const [payment] = await db.select().from(payments).where(eq(payments.id, id)).limit(1);
+        if (!payment) return res.status(404).json({ error: 'Paiement introuvable.' });
+
+        const decision = parsed.data.decision;
+
+        if (decision === 'note_only') {
+          const [updatedNote] = await db
+            .update(payments)
             .set({
-              paymentStatus: decision,
-              enrollmentStatus:
-                decision === 'paid'
-                  ? 'active'
-                  : decision === 'cancelled' || decision === 'refunded'
-                    ? 'cancelled'
-                    : 'pending',
+              adminNote: parsed.data.adminNote || '',
+              reviewedBy: req.profile!.id,
+              ...(parsed.data.beneficiaryId !== undefined
+                ? { beneficiaryId: parsed.data.beneficiaryId }
+                : {}),
               updatedAt: new Date(),
             })
-            .where(eq(enrollments.id, payment.enrollmentId));
+            .where(eq(payments.id, payment.id))
+            .returning();
 
-          if (decision === 'paid') {
-            // Upgrade customer -> student automatically while preserving admin/instructor roles
-            await tx
-              .update(profiles)
-              .set({ role: 'student', updatedAt: new Date() })
-              .where(and(eq(profiles.id, payment.userId), eq(profiles.role, 'customer')));
+          await writeAuditLog({
+            req,
+            action: 'payment.note_updated',
+            entityType: 'payment',
+            entityId: payment.id,
+            summary: `Commentaire administratif ajouté sur ${payment.transactionReference}`,
+            metadata: { adminNote: parsed.data.adminNote || '' },
+            severity: 'info',
+          });
+
+          return res.json({ payment: updatedNote, message: 'Commentaire administratif enregistré.' });
+        }
+
+        // Verify optional refundProofFileId exists in persistent private storage
+        if (decision === 'refunded' && parsed.data.refundProofFileId) {
+          const [fileRow] = await db
+            .select({ id: storedFiles.id })
+            .from(storedFiles)
+            .where(eq(storedFiles.id, parsed.data.refundProofFileId))
+            .limit(1);
+          if (!fileRow) {
+            return res.status(400).json({
+              error: 'Pièce justificative de remboursement (refundProofFileId) introuvable.',
+            });
           }
         }
 
-        return nextPayment;
-      });
-
-      const decisionMessages: Record<string, { title: string; body: string }> = {
-        paid: {
-          title: `Paiement confirmé (${payment.transactionReference})`,
-          body: payment.orderId
-            ? 'Votre paiement manuel a été validé. Vos produits numériques sont désormais téléchargeables en toute sécurité dans votre espace client.'
-            : 'Votre paiement manuel a été validé. Votre accès à la formation et aux ressources pédagogiques est maintenant actif.',
-        },
-        failed: {
-          title: `Paiement non validé (${payment.transactionReference})`,
-          body: `La vérification manuelle n’a pas abouti. ${parsed.data.adminNote ? `Note : ${parsed.data.adminNote}` : 'Veuillez vérifier votre référence et réessayer.'}`,
-        },
-        cancelled: {
-          title: `Paiement annulé (${payment.transactionReference})`,
-          body: `Cette opération a été annulée. ${parsed.data.adminNote || ''}`.trim(),
-        },
-        refunded: {
-          title: `Paiement remboursé (${payment.transactionReference})`,
-          body: `Un remboursement a été enregistré pour cette opération. ${parsed.data.adminNote || ''}`.trim(),
-        },
-      };
-
-      const msg = decisionMessages[decision];
-      await createUserNotification({
-        userId: payment.userId,
-        title: msg.title,
-        message: msg.body,
-        kind: 'payment',
-      });
-
-      await writeAuditLog({
-        req,
-        action: `payment.${decision}`,
-        entityType: 'payment',
-        entityId: payment.id,
-        summary: `Transaction ${payment.transactionReference} (${payment.amount.toLocaleString('fr-FR')} FCFA) : ${payment.paymentStatus} → ${decision}`,
-        metadata: {
-          previousStatus: payment.paymentStatus,
+        // Route all status changes through the locked, idempotent, anti-downgrade payment engine
+        const transition = await applyPaymentStatusTransition({
+          paymentId: payment.id,
           nextStatus: decision,
-          verifiedByBankCheck: Boolean(parsed.data.verifiedByBankCheck),
+          source: 'admin_review',
+          actorProfileId: req.profile!.id,
           adminNote: parsed.data.adminNote || '',
-        },
-        severity: decision === 'paid' || decision === 'refunded' ? 'warning' : 'info',
-      });
+          verifiedByBankCheck:
+            decision === 'paid' ? Boolean(parsed.data.verifiedByBankCheck ?? true) : false,
+          beneficiaryId: parsed.data.beneficiaryId,
+          refundProofReference: parsed.data.refundProofReference || undefined,
+          refundProofFileId: parsed.data.refundProofFileId ?? null,
+        });
 
-      return res.json({ payment: updated, message: `Statut du paiement mis à jour : ${decision}.` });
-    } catch (error) {
-      console.error('POST /api/admin/payments/:id/review error:', error);
-      return res.status(500).json({ error: 'Impossible de valider ce paiement.' });
+        const decisionMessages: Record<string, { title: string; body: string }> = {
+          paid: {
+            title: `Paiement confirmé (${payment.transactionReference})`,
+            body: payment.orderId
+              ? 'Votre paiement manuel a été validé. Vos produits numériques sont désormais téléchargeables en toute sécurité dans votre espace client.'
+              : 'Votre paiement manuel a été validé. Votre accès à la formation et aux ressources pédagogiques est maintenant actif.',
+          },
+          failed: {
+            title: `Paiement non validé (${payment.transactionReference})`,
+            body: `La vérification manuelle n’a pas abouti. ${parsed.data.adminNote ? `Note : ${parsed.data.adminNote}` : 'Veuillez vérifier votre référence et réessayer.'}`,
+          },
+          cancelled: {
+            title: `Paiement annulé (${payment.transactionReference})`,
+            body: `Cette opération a été annulée. ${parsed.data.adminNote || ''}`.trim(),
+          },
+          expired: {
+            title: `Paiement expiré (${payment.transactionReference})`,
+            body: `Le délai de règlement a expiré. ${parsed.data.adminNote || ''}`.trim(),
+          },
+          refunded: {
+            title: `Paiement remboursé (${payment.transactionReference})`,
+            body: `Un remboursement vérifié a été enregistré pour cette opération. ${parsed.data.adminNote || ''}`.trim(),
+          },
+        };
+
+        // STRICT IDEMPOTENCY: notify user ONLY when the payment actually transitioned
+        const msg = decisionMessages[decision];
+        if (transition.changed && msg && transition.payment.userId) {
+          await createUserNotification({
+            userId: transition.payment.userId,
+            title: msg.title,
+            message: msg.body,
+            kind: 'payment',
+          });
+        }
+
+        await writeAuditLog({
+          req,
+          action: `payment.${decision}`,
+          entityType: 'payment',
+          entityId: payment.id,
+          summary: `Transaction ${payment.transactionReference} (${payment.amount.toLocaleString('fr-FR')} FCFA) : ${transition.previousStatus} → ${decision}${transition.changed ? '' : ' (déjà dans cet état)'}`,
+          metadata: {
+            previousStatus: transition.previousStatus,
+            nextStatus: decision,
+            changed: transition.changed,
+            verifiedByBankCheck: Boolean(parsed.data.verifiedByBankCheck),
+            refundProofReference: parsed.data.refundProofReference || '',
+            refundProofFileId: parsed.data.refundProofFileId ?? null,
+            adminNote: parsed.data.adminNote || '',
+          },
+          severity: decision === 'paid' || decision === 'refunded' ? 'warning' : 'info',
+        });
+
+        return res.json({
+          payment: transition.payment,
+          changed: transition.changed,
+          message: transition.changed
+            ? `Statut du paiement mis à jour : ${decision}.`
+            : `Paiement déjà au statut « ${decision} » (aucun doublon appliqué).`,
+        });
+      } catch (error) {
+        if (error instanceof PaymentEngineError) {
+          return res.status(error.statusCode).json({ code: error.code, error: error.message });
+        }
+        console.error('POST /api/admin/payments/:id/review error:', error);
+        return res.status(500).json({ error: 'Impossible de valider ce paiement.' });
+      }
     }
-  });
+  );
 
   // Testimonials
   app.get('/api/admin/testimonials', ...adminOnly, async (_req, res) => {
@@ -2499,6 +2874,9 @@ async function startServer() {
   // Register LUDO LIVE CLASS routes (server-guarded WebRTC/LiveKit rooms, signaling fallback, AI Class Guard)
   registerLiveClassRoutes(app);
 
+  // Register Lot 1 RBAC matrix, persistent private file store & 4-step refund workflow routes
+  registerRefundAndSecurityRoutes(app);
+
   // 404 for unknown API routes
   app.use('/api', (_req, res) => {
     return res.status(404).json({ error: 'Endpoint API introuvable.' });
@@ -2598,6 +2976,18 @@ export class ErrorOverlay extends (typeof HTMLElement !== 'undefined' ? HTMLElem
   liveHub.attach(httpServer);
 
   httpServer.listen(PORT, '0.0.0.0', () => {
+    if (IS_PROD) {
+      if (!process.env.DOWNLOAD_TOKEN_SECRET?.trim()) {
+        console.warn(
+          '[security] DOWNLOAD_TOKEN_SECRET is not configured in production; signed file URLs use an ephemeral secret across restarts.'
+        );
+      }
+      if (!process.env.LIVE_TOKEN_SECRET?.trim()) {
+        console.warn(
+          '[security] LIVE_TOKEN_SECRET is not configured in production; live session tokens use an ephemeral secret across restarts.'
+        );
+      }
+    }
     console.log(`Ludo_Consulting_Technolova server running on http://0.0.0.0:${PORT}`);
     startAiBackgroundWorker();
   });

@@ -222,6 +222,7 @@ export async function runFraudDetectionScan(opts?: {
   const cutoff24h = Date.now() - 24 * 60 * 60 * 1000;
   const userRecentAttempts = new Map<number, number>();
   for (const p of allPayments) {
+    if (p.userId === null) continue;
     const ts = new Date(p.createdAt).getTime();
     if (ts >= cutoff24h && ['pending', 'processing', 'failed'].includes(p.paymentStatus)) {
       userRecentAttempts.set(p.userId, (userRecentAttempts.get(p.userId) || 0) + 1);
@@ -380,7 +381,7 @@ export async function runFraudDetectionScan(opts?: {
     }
 
     // 6. Repeated failed/pending attempts in 24h
-    const attempts = userRecentAttempts.get(p.userId) || 0;
+    const attempts = p.userId !== null ? userRecentAttempts.get(p.userId) || 0 : 0;
     if (attempts >= 3 && ['pending', 'processing', 'failed'].includes(p.paymentStatus)) {
       queueAlert({
         paymentId: p.id,

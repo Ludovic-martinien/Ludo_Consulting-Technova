@@ -32,11 +32,18 @@ import {
   submitPaymentProofSchema,
 } from '../lib/validators.ts';
 import { dispatchAiEvent } from '../lib/aiManager/engine.ts';
+import { hasPermission } from '../lib/rbac.ts';
+import {
+  readPrivateFile,
+  savePrivateFile,
+} from '../lib/storage/privateFileStore.ts';
 
 export const EXPIRY_HOURS_BY_METHOD = {
   bank_transfer: 72,
   mobile_money: 48,
   bank_card: 48,
+  saspay: 24,
+  cash: 24,
   other: 48,
 } as const;
 
@@ -402,7 +409,9 @@ export async function buildPaymentTrackingPayload(paymentRow: typeof payments.$i
   }
 
   const [[customer], allBens] = await Promise.all([
-    db.select().from(profiles).where(eq(profiles.id, current.userId)).limit(1),
+    current.userId !== null
+      ? db.select().from(profiles).where(eq(profiles.id, current.userId)).limit(1)
+      : Promise.resolve([]),
     db.select().from(paymentBeneficiaries).orderBy(asc(paymentBeneficiaries.id)),
   ]);
 
@@ -423,9 +432,11 @@ export async function buildPaymentTrackingPayload(paymentRow: typeof payments.$i
     if (ord) {
       kind = 'order';
       documentNumber = ord.orderNumber;
-      const itemsRows = await db
+      const rawItemsRows = await db
         .select({
           id: orderItems.id,
+          itemType: orderItems.itemType,
+          itemTitle: orderItems.itemTitle,
           productId: orderItems.productId,
           quantity: orderItems.quantity,
           unitPrice: orderItems.unitPrice,
@@ -438,8 +449,18 @@ export async function buildPaymentTrackingPayload(paymentRow: typeof payments.$i
           imageUrl: products.imageUrl,
         })
         .from(orderItems)
-        .innerJoin(products, eq(orderItems.productId, products.id))
+        .leftJoin(products, eq(orderItems.productId, products.id))
         .where(eq(orderItems.orderId, ord.id));
+
+      const itemsRows = rawItemsRows.map((it) => ({
+        ...it,
+        productTitle: it.productTitle || it.itemTitle || 'Article',
+        productTitleEn: it.productTitleEn || it.itemTitle || 'Item',
+        productSlug: it.productSlug || '',
+        productCategory: it.productCategory || it.itemType || 'product',
+        fileFormat: it.fileFormat || '',
+        imageUrl: it.imageUrl || '',
+      }));
 
       orderPayload = {
         id: ord.id,
@@ -1018,10 +1039,43 @@ export function registerCheckoutPaymentRoutes(app: Express): void {
           });
         }
 
-        let uploadedProof: ReturnType<typeof saveValidatedProofFile> | null = null;
+        let uploadedProof: {
+          proofFileId: number;
+          storageRef: string;
+          proofHash: string;
+          originalName: string;
+          mimeType: string;
+          sizeBytes: number;
+        } | null = null;
         if (parsed.data.proofFile) {
           try {
-            uploadedProof = saveValidatedProofFile(payment.id, parsed.data.proofFile);
+            const rawB64 = parsed.data.proofFile.dataBase64.trim();
+            const commaIdx = rawB64.indexOf(';base64,');
+            const cleanB64 =
+              rawB64.startsWith('data:') && commaIdx !== -1
+                ? rawB64.slice(commaIdx + ';base64,'.length).replace(/\s+/g, '')
+                : rawB64.replace(/\s+/g, '');
+            const buf = Buffer.from(cleanB64, 'base64');
+            const savedMeta = await savePrivateFile({
+              buffer: buf,
+              originalName: parsed.data.proofFile.fileName,
+              mimeType: parsed.data.proofFile.mimeType,
+              category: 'payment_proof',
+              entityType: 'payment',
+              entityId: payment.id,
+              ownerProfileId: payment.userId ?? req.profile!.id,
+              ownerCustomerId: payment.customerId ?? null,
+              uploadedBy: req.profile!.id,
+              isPrivate: true,
+            });
+            uploadedProof = {
+              proofFileId: savedMeta.id,
+              storageRef: `db:${savedMeta.id}`,
+              proofHash: savedMeta.sha256,
+              originalName: savedMeta.originalName,
+              mimeType: savedMeta.mimeType,
+              sizeBytes: savedMeta.sizeBytes,
+            };
           } catch (fileErr) {
             return res.status(400).json({
               error: fileErr instanceof Error ? fileErr.message : 'Justificatif invalide.',
@@ -1094,6 +1148,7 @@ export function registerCheckoutPaymentRoutes(app: Express): void {
               amount: nextTotal,
               ...(uploadedProof
                 ? {
+                    proofFileId: uploadedProof.proofFileId,
                     proofFileUrl: uploadedProof.storageRef,
                     proofHash: uploadedProof.proofHash,
                     proofOriginalName: uploadedProof.originalName,
@@ -1104,6 +1159,7 @@ export function registerCheckoutPaymentRoutes(app: Express): void {
               proofSubmittedAt: now,
               initiatedAt: payment.initiatedAt || now,
               paymentStatus: 'processing', // NEVER paid automatically!
+              normalizedStatus: 'PROCESSING',
               updatedAt: now,
             })
             .where(eq(payments.id, payment.id))
@@ -1215,11 +1271,36 @@ export function registerCheckoutPaymentRoutes(app: Express): void {
         const [payment] = await db.select().from(payments).where(eq(payments.id, id)).limit(1);
         if (!payment) return res.status(404).json({ error: 'Paiement introuvable.' });
 
-        // Strict authorization: payment owner or admin only
-        if (payment.userId !== req.profile!.id && req.profile!.role !== 'admin') {
+        // Strict authorization: payment owner or authorized finance/admin staff
+        const isOwner = payment.userId !== null && payment.userId === req.profile!.id;
+        if (!isOwner && !hasPermission(req.profile!.role, 'files.read_any')) {
           return res.status(403).json({ error: 'Accès refusé à ce justificatif.' });
         }
 
+        // 1. Prefer persistent PostgreSQL-backed private file store (`proofFileId`)
+        if (payment.proofFileId) {
+          const persistent = await readPrivateFile(payment.proofFileId);
+          if (persistent) {
+            const inlineAllowed =
+              req.query.inline === '1' &&
+              (persistent.meta.mimeType.startsWith('image/') ||
+                persistent.meta.mimeType === 'application/pdf');
+            const safeDisplayName = sanitizeOriginalFileName(
+              payment.proofOriginalName || persistent.meta.originalName
+            );
+            res.setHeader('Content-Type', persistent.meta.mimeType);
+            res.setHeader('Content-Length', String(persistent.buffer.length));
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+            res.setHeader(
+              'Content-Disposition',
+              `${inlineAllowed ? 'inline' : 'attachment'}; filename="${safeDisplayName.replace(/"/g, '')}"`
+            );
+            return res.send(persistent.buffer);
+          }
+        }
+
+        // 2. Fallback for legacy rows written before Lot 1 persistent storage
         const resolved = resolveStoredProofPath(payment.proofFileUrl);
         if (!resolved || !fs.existsSync(resolved.filePath)) {
           return res.status(404).json({ error: 'Aucun fichier justificatif disponible.' });
@@ -1233,7 +1314,7 @@ export function registerCheckoutPaymentRoutes(app: Express): void {
 
         res.setHeader('Content-Type', resolved.mimeType);
         res.setHeader('X-Content-Type-Options', 'nosniff');
-        res.setHeader('Cache-Control', 'private, max-age=60');
+        res.setHeader('Cache-Control', 'private, no-store, max-age=0');
         res.setHeader(
           'Content-Disposition',
           `${inlineAllowed ? 'inline' : 'attachment'}; filename="${safeDisplayName.replace(/"/g, '')}"`

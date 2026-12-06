@@ -4,16 +4,22 @@
  * so this module never triggers raw binary imports under server/tsx runtimes.
  */
 export const BRAND_MEDIA = {
-  /** Official executive portrait of the founder (identity-preserved from uploaded reference photo) */
-  founderPortrait: '/src/assets/images/founder_executive_portrait_1796504434336.jpg',
-  /** Official institutional mentoring scene with the founder and two young Gabonese developers */
-  founderMentoring: '/src/assets/images/founder_training_studio_1796504443336.jpg',
+  /**
+   * Official executive portrait of the founder.
+   * Intentionally left empty until the founder's reference photo is re-attached
+   * so no synthetic unverified face is ever substituted.
+   */
+  founderPortrait: '',
+  /** LUDO ACADEMY & TECH — Lead engineer mentoring two young Gabonese developers in Libreville */
+  mentoringWorkshop: '/src/assets/images/ludo_mentoring_workshop_1796547671883.jpg',
+  /** Alias preserved for institutional mentoring slot until founder reference photo is re-attached */
+  founderMentoring: '/src/assets/images/ludo_mentoring_workshop_1796547671883.jpg',
   /** LUDO ACADEMY — diverse young Black Gabonese cohort & female trainer in Libreville */
-  academyCohort: '/src/assets/images/ludo_academy_cohort_1796504441447.jpg',
+  academyCohort: '/src/assets/images/ludo_academy_cohort_1796547661040.jpg',
   /** LUDO TECH & ESPACE ENTREPRISES — young Black Gabonese software engineers & AI consultant */
-  techEngineers: '/src/assets/images/ludo_tech_engineers_1796504445588.jpg',
+  techEngineers: '/src/assets/images/ludo_tech_engineers_1796547664038.jpg',
   /** LUDO LIVE CLASS — young Black Gabonese instructor hosting live videoconference class */
-  liveClassSession: '/src/assets/images/ludo_live_class_session_1796504449089.jpg',
+  liveClassSession: '/src/assets/images/ludo_live_class_session_1796547666719.jpg',
   /** LUDO SHOP — young Black Gabonese entrepreneurs using digital spreadsheets & design kits */
-  shopEntrepreneurs: '/src/assets/images/ludo_shop_entrepreneurs_1796504448553.jpg',
+  shopEntrepreneurs: '/src/assets/images/ludo_shop_entrepreneurs_1796547670459.jpg',
 } as const;
