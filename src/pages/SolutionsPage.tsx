@@ -3,6 +3,7 @@ import { ArrowDownRight, Check, CheckCircle2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { MediaFrame } from '../components/MediaFrame';
 import { BRAND_MEDIA } from '../lib/brandMedia';
+import { resolveApiUrl } from '../lib/apiUrl';
 import { pickLang, SERVICE_CATEGORIES } from '../lib/i18n';
 import type { ServiceItem } from '../types/platform';
 
@@ -42,7 +43,7 @@ export function SolutionsPage() {
     let active = true;
     const load = async () => {
       try {
-        const res = await fetch('/api/public/services');
+        const res = await fetch(resolveApiUrl('/api/public/services'));
         if (!res.ok) throw new Error('Erreur de chargement des services.');
         const data = (await res.json()) as ServiceItem[];
         if (active) {

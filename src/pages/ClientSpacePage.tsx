@@ -26,6 +26,7 @@ import {
   paymentStatusMeta,
   requestStatusLabel,
 } from '../lib/format';
+import { resolveApiUrl } from '../lib/apiUrl';
 import { pickLang } from '../lib/i18n';
 import type {
   EnrollmentRecord,
@@ -154,7 +155,7 @@ export function ClientSpacePage() {
         body: JSON.stringify({ kind, itemId }),
       });
       const a = document.createElement('a');
-      a.href = res.downloadUrl;
+      a.href = resolveApiUrl(res.downloadUrl);
       a.download = res.fileName;
       document.body.appendChild(a);
       a.click();

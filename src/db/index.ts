@@ -41,14 +41,30 @@ export function isTransientSqlConnectionError(err: unknown): boolean {
   return false;
 }
 
+function parsePoolMax(): number {
+  const raw = Number(process.env.SQL_POOL_MAX);
+  if (Number.isInteger(raw) && raw >= 2 && raw <= 30) return raw;
+  return 10;
+}
+
 export const createPool = () => {
   if (!global._postgresPool) {
+    const host = process.env.SQL_HOST?.trim() || undefined;
+    const isUnixSocket = Boolean(host && host.startsWith('/'));
+    const rawPort = Number(process.env.SQL_PORT);
+    const port = !isUnixSocket && Number.isInteger(rawPort) && rawPort > 0 ? rawPort : undefined;
+    const useSsl =
+      !isUnixSocket &&
+      ['true', '1', 'require'].includes((process.env.SQL_SSL || '').trim().toLowerCase());
+
     global._postgresPool = new Pool({
-      host: process.env.SQL_HOST,
+      host,
+      ...(port ? { port } : {}),
       user: process.env.SQL_USER,
       password: process.env.SQL_PASSWORD,
       database: process.env.SQL_DB_NAME,
-      max: 10,
+      ...(useSsl ? { ssl: { rejectUnauthorized: process.env.SQL_SSL_REJECT_UNAUTHORIZED !== 'false' } } : {}),
+      max: parsePoolMax(),
       // Release idle sockets quickly so proxy restarts or Cloud SQL scale-to-zero
       // do not leave stale pooled connections sitting open.
       idleTimeoutMillis: 5000,
@@ -74,6 +90,16 @@ export const createPool = () => {
   return global._postgresPool;
 };
 
-const pool = createPool();
+export const pool = createPool();
 
 export const db = drizzle(pool, { schema });
+
+export async function checkDatabaseHealth(): Promise<{ ok: boolean; latencyMs: number }> {
+  const start = Date.now();
+  try {
+    await pool.query('SELECT 1');
+    return { ok: true, latencyMs: Date.now() - start };
+  } catch {
+    return { ok: false, latencyMs: Date.now() - start };
+  }
+}

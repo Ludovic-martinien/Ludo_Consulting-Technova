@@ -4,6 +4,7 @@ import { useApp } from '../context/AppContext';
 import { MediaFrame } from '../components/MediaFrame';
 import { BRAND_MEDIA } from '../lib/brandMedia';
 import { buildWhatsAppUrl, formatDate, formatXaf } from '../lib/format';
+import { resolveApiUrl } from '../lib/apiUrl';
 import { pickLang } from '../lib/i18n';
 import type { Course, Product, ServiceItem, SiteSettings, Testimonial } from '../types/platform';
 
@@ -29,7 +30,7 @@ export function HomePage() {
     let active = true;
     const load = async () => {
       try {
-        const res = await fetch('/api/public/home');
+        const res = await fetch(resolveApiUrl('/api/public/home'));
         if (!res.ok) throw new Error('Erreur lors du chargement des contenus.');
         const json = (await res.json()) as HomePayload;
         if (active) {

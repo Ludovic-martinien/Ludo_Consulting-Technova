@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { resolveApiUrl, resolveWsUrl } from '../lib/apiUrl';
 import { LiveAccessDeniedView } from '../components/live/LiveAccessDeniedView';
 import { LiveWhiteboard } from '../components/live/LiveWhiteboard';
 import { LiveRoomSidePanel, type SidePanelTab } from '../components/live/LiveRoomSidePanel';
@@ -324,7 +325,7 @@ export function LiveRoomPage({ sessionCode }: Props) {
         return;
       }
       if (!sessionIdRef.current || !roomTokenRef.current) return;
-      await fetch(`/api/live/sessions/${sessionIdRef.current}/signal`, {
+      await fetch(resolveApiUrl(`/api/live/sessions/${sessionIdRef.current}/signal`), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -349,7 +350,7 @@ export function LiveRoomPage({ sessionCode }: Props) {
         return;
       }
       if (!sessionIdRef.current || !roomTokenRef.current) return;
-      await fetch(`/api/live/sessions/${sessionIdRef.current}/media-state`, {
+      await fetch(resolveApiUrl(`/api/live/sessions/${sessionIdRef.current}/media-state`), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -677,7 +678,7 @@ export function LiveRoomPage({ sessionCode }: Props) {
         if (unmountedRef.current) return;
         setTransport('connecting');
         const es = new EventSource(
-          `/api/live/sessions/${sessionId}/events?token=${encodeURIComponent(token)}`
+          resolveApiUrl(`/api/live/sessions/${sessionId}/events?token=${encodeURIComponent(token)}`)
         );
         sseRef.current = es;
         es.onopen = () => {
@@ -702,8 +703,9 @@ export function LiveRoomPage({ sessionCode }: Props) {
         return;
       }
 
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${proto}//${window.location.host}/ws/live-class?sessionId=${sessionId}&token=${encodeURIComponent(token)}`;
+      const wsUrl = resolveWsUrl(
+        `/ws/live-class?sessionId=${sessionId}&token=${encodeURIComponent(token)}`
+      );
       let opened = false;
       setTransport('connecting');
 
@@ -773,7 +775,9 @@ export function LiveRoomPage({ sessionCode }: Props) {
         const idToken = await auth.currentUser.getIdToken();
         headers.set('Authorization', `Bearer ${idToken}`);
       }
-      const res = await fetch(`/api/live/sessions/${encodeURIComponent(sessionCode)}/join`, {
+      const res = await fetch(
+        resolveApiUrl(`/api/live/sessions/${encodeURIComponent(sessionCode)}/join`),
+        {
         method: 'POST',
         headers,
       });
@@ -843,7 +847,7 @@ export function LiveRoomPage({ sessionCode }: Props) {
       const sid = sessionIdRef.current;
       const tok = roomTokenRef.current;
       if (sid && tok) {
-        fetch(`/api/live/sessions/${sid}/leave`, {
+        fetch(resolveApiUrl(`/api/live/sessions/${sid}/leave`), {
           method: 'POST',
           headers: { 'X-Live-Room-Token': tok },
           keepalive: true,
@@ -902,7 +906,7 @@ export function LiveRoomPage({ sessionCode }: Props) {
         if (!cancelled) {
           setActiveDocViewer({
             id: doc.id,
-            url: res.url,
+            url: resolveApiUrl(res.url),
             title: doc.title,
             mimeType: res.mimeType,
           });
@@ -1901,7 +1905,7 @@ export function LiveRoomPage({ sessionCode }: Props) {
                   { method: 'POST', requireAuth: true }
                 );
                 const a = document.createElement('a');
-                a.href = `${res.url}&download=1`;
+                a.href = resolveApiUrl(`${res.url}&download=1`);
                 a.download = res.fileName;
                 document.body.appendChild(a);
                 a.click();

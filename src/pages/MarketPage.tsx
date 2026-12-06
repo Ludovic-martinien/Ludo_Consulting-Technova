@@ -3,6 +3,7 @@ import { Lock, Search, ShoppingBag } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { MediaFrame } from '../components/MediaFrame';
 import { formatXaf } from '../lib/format';
+import { resolveApiUrl } from '../lib/apiUrl';
 import { pickLang, PRODUCT_CATEGORIES } from '../lib/i18n';
 import type { Product } from '../types/platform';
 
@@ -18,7 +19,7 @@ export function MarketPage() {
     let active = true;
     const load = async () => {
       try {
-        const res = await fetch('/api/public/products');
+        const res = await fetch(resolveApiUrl('/api/public/products'));
         if (!res.ok) throw new Error('Impossible de charger la boutique numérique.');
         const data = (await res.json()) as Product[];
         if (active) setProducts(data);

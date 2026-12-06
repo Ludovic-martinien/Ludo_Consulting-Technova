@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { downloadCsv } from '../lib/adminCsv';
+import { resolveApiUrl } from '../lib/apiUrl';
 import { formatDateTime } from '../lib/format';
 import { LiveCourseLauncher } from '../components/live/LiveCourseLauncher';
 import type {
@@ -414,7 +415,12 @@ export function LiveTeacherDashboardPage() {
         `/api/live/recordings/${rec.id}/token`,
         { method: 'POST', requireAuth: true }
       );
-      setPlayingRec({ id: rec.id, title: res.title, url: res.url, mimeType: res.mimeType });
+      setPlayingRec({
+        id: rec.id,
+        title: res.title,
+        url: resolveApiUrl(res.url),
+        mimeType: res.mimeType,
+      });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Accès à la vidéo refusé.', 'error');
     }

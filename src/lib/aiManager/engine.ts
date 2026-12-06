@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
+import type { PoolClient } from 'pg';
 import { and, asc, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
-import { db, isTransientSqlConnectionError } from '../../db/index.ts';
+import { db, isTransientSqlConnectionError, pool } from '../../db/index.ts';
 import {
   aiAgentPermissions,
   aiAgents,
@@ -1717,17 +1718,30 @@ export function dispatchAiEvent(
 }
 
 // =========================================================================
-// BACKGROUND ASYNCHRONOUS WORKER (runs independently of admin browser sessions)
+// BACKGROUND ASYNCHRONOUS WORKER (distributed lock safe for Cloud Run)
 // =========================================================================
+const AI_WORKER_ADVISORY_LOCK_KEY = 'ludo_ai_manager_worker_tick_v1';
 let workerTimer: ReturnType<typeof setInterval> | null = null;
 let workerTickBusy = false;
 let lastWorkerTickAt: string | null = null;
 
+export function getAiWorkerMode(): 'in_process' | 'cron_only' | 'disabled' {
+  const explicit = (process.env.AI_WORKER_MODE || '').trim().toLowerCase();
+  if (explicit === 'cron_only' || explicit === 'cron') return 'cron_only';
+  if (explicit === 'disabled' || explicit === 'off') return 'disabled';
+  if ((process.env.AI_BACKGROUND_WORKER || '').trim().toLowerCase() === 'false') {
+    return 'cron_only';
+  }
+  return 'in_process';
+}
+
 export function getBackgroundWorkerState() {
   return {
+    mode: getAiWorkerMode(),
     workerRunning: Boolean(workerTimer),
     tickInProgress: workerTickBusy,
     lastWorkerTickAt,
+    distributedLock: 'postgres_advisory_lock',
   };
 }
 
@@ -1749,7 +1763,27 @@ export async function runDueAiSchedules(): Promise<{
   const checkedAt = new Date();
   lastWorkerTickAt = checkedAt.toISOString();
 
+  // Acquire a cross-instance PostgreSQL session advisory lock on a dedicated client
+  // so multiple Cloud Run replicas or overlapping Cloud Scheduler calls never double-run jobs.
+  let lockClient: PoolClient | null = null;
+  let lockAcquired = false;
+
   try {
+    lockClient = await pool.connect();
+    const lockRes = await lockClient.query<{ acquired: boolean }>(
+      'SELECT pg_try_advisory_lock(hashtext($1)) AS acquired',
+      [AI_WORKER_ADVISORY_LOCK_KEY]
+    );
+    lockAcquired = Boolean(lockRes.rows[0]?.acquired);
+    if (!lockAcquired) {
+      return {
+        checkedAt: checkedAt.toISOString(),
+        executedCount: 0,
+        pendingProcessed: 0,
+        skippedReason: 'distributed_lock_held',
+      };
+    }
+
     await ensureAiManagerSeeded();
     const settings = await getAiSystemSettingsRow();
     if (!settings.globalEnabled || !settings.backgroundWorkerEnabled) {
@@ -1810,13 +1844,28 @@ export async function runDueAiSchedules(): Promise<{
       pendingProcessed,
     };
   } finally {
+    if (lockClient) {
+      if (lockAcquired) {
+        await lockClient
+          .query('SELECT pg_advisory_unlock(hashtext($1))', [AI_WORKER_ADVISORY_LOCK_KEY])
+          .catch(() => {
+            // Session release automatically clears the advisory lock on disconnect
+          });
+      }
+      lockClient.release();
+    }
     workerTickBusy = false;
   }
 }
 
 export function startAiBackgroundWorker(): void {
-  if (workerTimer) return;
-  // Seed lazily right after boot
+  const mode = getAiWorkerMode();
+  if (mode === 'disabled') {
+    console.log('[ai-worker] Disabled via AI_WORKER_MODE=disabled.');
+    return;
+  }
+
+  // Seed lazily right after boot (even in cron_only mode so agents/settings exist)
   void ensureAiManagerSeeded().catch((err) => {
     const message = err instanceof Error ? err.message : String(err);
     if (isTransientSqlConnectionError(err)) {
@@ -1825,7 +1874,16 @@ export function startAiBackgroundWorker(): void {
     }
     console.error(`AI Manager initial seed error: ${message}`);
   });
-  // Check due schedules & queued missions every 60 seconds
+
+  if (mode === 'cron_only') {
+    console.log(
+      '[ai-worker] Running in cron_only mode (trigger via Cloud Scheduler -> POST /api/cron/ai-tick with CRON_SECRET).'
+    );
+    return;
+  }
+
+  if (workerTimer) return;
+  // Check due schedules & queued missions every 60 seconds (protected by PostgreSQL advisory lock)
   workerTimer = setInterval(() => {
     void runDueAiSchedules().catch((err) => {
       const message = err instanceof Error ? err.message : String(err);
@@ -1839,5 +1897,12 @@ export function startAiBackgroundWorker(): void {
   // Do not block graceful Node exit
   if (typeof workerTimer.unref === 'function') {
     workerTimer.unref();
+  }
+}
+
+export function stopAiBackgroundWorker(): void {
+  if (workerTimer) {
+    clearInterval(workerTimer);
+    workerTimer = null;
   }
 }

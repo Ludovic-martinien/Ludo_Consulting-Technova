@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
+import { applicationDefault } from 'firebase-admin/app';
 import { eq } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import { storedFileBlobs, storedFiles } from '../../db/schema.ts';
@@ -7,11 +8,102 @@ import { hasPermission } from '../rbac.ts';
 
 /**
  * Persistent private file storage abstraction.
- * Stores metadata in `stored_files` and binary content persistently in `stored_file_blobs`
- * (Cloud SQL PostgreSQL) so proofs, form attachments, and receipts survive ephemeral
- * container restarts on Cloud Run / serverless hosts.
- * External object storage (GCS / S3 / Firebase Storage) can be layered via env config later.
+ * Supports two persistent backends (zero ephemeral container disk reliance):
+ *  - `postgres_blob` (default): stores binary content in Cloud SQL `stored_file_blobs`.
+ *  - `gcs`: stores binary content in a private Google Cloud Storage bucket authenticated
+ *    via Application Default Credentials (Cloud Run IAM service account or GOOGLE_APPLICATION_CREDENTIALS).
+ * Reads automatically inspect `stored_files.storage_backend`, so older `postgres_blob`
+ * records remain readable seamlessly after activating `gcs`.
  */
+
+export type PrivateStorageBackend = 'postgres_blob' | 'gcs';
+
+export function getPrivateStorageStatus(): {
+  backend: PrivateStorageBackend;
+  bucketConfigured: boolean;
+} {
+  const configuredBackend = (process.env.PRIVATE_STORAGE_BACKEND || 'postgres_blob')
+    .trim()
+    .toLowerCase();
+  const bucket = (process.env.PRIVATE_STORAGE_BUCKET || '').trim();
+  const backend: PrivateStorageBackend = configuredBackend === 'gcs' ? 'gcs' : 'postgres_blob';
+  return {
+    backend,
+    bucketConfigured: Boolean(bucket),
+  };
+}
+
+let cachedGcsToken: { token: string; expiresAtMs: number } | null = null;
+
+async function getGcsAccessToken(): Promise<string> {
+  const now = Date.now();
+  if (cachedGcsToken && cachedGcsToken.expiresAtMs - now > 60_000) {
+    return cachedGcsToken.token;
+  }
+  const cred = applicationDefault();
+  const result = await cred.getAccessToken();
+  if (!result?.access_token) {
+    throw new Error('Impossible d’obtenir un jeton Google Cloud Storage (ADC).');
+  }
+  const ttlMs = typeof result.expires_in === 'number' ? result.expires_in * 1000 : 30 * 60_000;
+  cachedGcsToken = {
+    token: result.access_token,
+    expiresAtMs: now + ttlMs,
+  };
+  return result.access_token;
+}
+
+function validateGcsBucketName(bucket: string): string {
+  const clean = bucket.trim();
+  if (!/^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$/.test(clean)) {
+    throw new Error('Nom de bucket Google Cloud Storage (PRIVATE_STORAGE_BUCKET) invalide.');
+  }
+  return clean;
+}
+
+async function uploadBufferToGcs(params: {
+  bucket: string;
+  objectPath: string;
+  buffer: Buffer;
+  mimeType: string;
+}): Promise<void> {
+  const safeBucket = validateGcsBucketName(params.bucket);
+  const token = await getGcsAccessToken();
+  const uploadUrl = `https://storage.googleapis.com/upload/storage/v1/b/${encodeURIComponent(safeBucket)}/o?uploadType=media&name=${encodeURIComponent(params.objectPath)}`;
+  const res = await fetch(uploadUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': params.mimeType,
+      'Content-Length': String(params.buffer.length),
+    },
+    body: new Uint8Array(params.buffer),
+  });
+  if (!res.ok) {
+    throw new Error(`Échec de l’envoi vers Google Cloud Storage (HTTP ${res.status}).`);
+  }
+}
+
+async function downloadBufferFromGcs(params: {
+  bucket: string;
+  objectPath: string;
+}): Promise<Buffer | null> {
+  const safeBucket = validateGcsBucketName(params.bucket);
+  const token = await getGcsAccessToken();
+  const downloadUrl = `https://storage.googleapis.com/storage/v1/b/${encodeURIComponent(safeBucket)}/o/${encodeURIComponent(params.objectPath)}?alt=media`;
+  const res = await fetch(downloadUrl, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    throw new Error(`Échec de lecture depuis Google Cloud Storage (HTTP ${res.status}).`);
+  }
+  const ab = await res.arrayBuffer();
+  return Buffer.from(ab);
+}
 
 export const MAX_PRIVATE_FILE_BYTES = 8 * 1024 * 1024; // 8 MB strict cap
 
@@ -131,6 +223,43 @@ export async function savePrivateFile(params: {
   const safeName = sanitizeOriginalFilename(params.originalName);
   const sha256 = crypto.createHash('sha256').update(params.buffer).digest('hex');
   const storageKey = `${params.category}/${new Date().toISOString().slice(0, 10)}/${crypto.randomBytes(12).toString('hex')}_${safeName}`;
+  const { backend } = getPrivateStorageStatus();
+
+  if (backend === 'gcs') {
+    const bucket = validateGcsBucketName(process.env.PRIVATE_STORAGE_BUCKET || '');
+    const objectPath = `private/${storageKey}`;
+    await uploadBufferToGcs({
+      bucket,
+      objectPath,
+      buffer: params.buffer,
+      mimeType: mime,
+    });
+
+    const [meta] = await db
+      .insert(storedFiles)
+      .values({
+        storageKey,
+        storageBackend: 'gcs',
+        originalName: safeName,
+        mimeType: mime,
+        sizeBytes: params.buffer.length,
+        sha256,
+        category: params.category,
+        entityType: params.entityType || '',
+        entityId:
+          params.entityId !== undefined && params.entityId !== null ? String(params.entityId) : '',
+        ownerProfileId: params.ownerProfileId ?? null,
+        ownerCustomerId: params.ownerCustomerId ?? null,
+        uploadedBy: params.uploadedBy ?? null,
+        isPrivate: params.isPrivate ?? true,
+        externalBucket: bucket,
+        externalObjectPath: objectPath,
+      })
+      .returning();
+
+    return meta;
+  }
+
   const contentBase64 = params.buffer.toString('base64');
 
   return db.transaction(async (tx) => {
@@ -169,6 +298,15 @@ export async function readPrivateFile(fileId: number): Promise<{
 } | null> {
   const [meta] = await db.select().from(storedFiles).where(eq(storedFiles.id, fileId)).limit(1);
   if (!meta) return null;
+
+  if (meta.storageBackend === 'gcs') {
+    const bucket = meta.externalBucket || (process.env.PRIVATE_STORAGE_BUCKET || '').trim();
+    const objectPath = meta.externalObjectPath || `private/${meta.storageKey}`;
+    if (!bucket || !objectPath) return null;
+    const buffer = await downloadBufferFromGcs({ bucket, objectPath });
+    if (!buffer) return null;
+    return { meta, buffer };
+  }
 
   if (meta.storageBackend === 'postgres_blob') {
     const [blob] = await db

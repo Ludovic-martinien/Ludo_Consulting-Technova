@@ -6,7 +6,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
-import { db } from './src/db/index.ts';
+import { checkDatabaseHealth, db, pool } from './src/db/index.ts';
 import {
   contactMessages,
   courses,
@@ -93,7 +93,14 @@ import {
   registerCheckoutPaymentRoutes,
   resolveBeneficiaryForCheckout,
 } from './src/server/checkoutPaymentRoutes.ts';
-import { dispatchAiEvent, startAiBackgroundWorker } from './src/lib/aiManager/engine.ts';
+import {
+  dispatchAiEvent,
+  getAiWorkerMode,
+  startAiBackgroundWorker,
+  stopAiBackgroundWorker,
+} from './src/lib/aiManager/engine.ts';
+import { getPrivateStorageStatus } from './src/lib/storage/privateFileStore.ts';
+import { activeFirebaseAdminProjectId } from './src/lib/firebase-admin.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -186,11 +193,18 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Origin', reqOrigin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Authorization, Content-Type, X-Live-Room-Token, X-Cron-Secret, Cache-Control, Pragma, X-Requested-With'
+      );
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Length');
       res.setHeader('Access-Control-Max-Age', '86400');
       if (req.method === 'OPTIONS') {
         return res.status(204).end();
       }
+    } else if (req.method === 'OPTIONS' && reqOrigin) {
+      res.setHeader('Vary', 'Origin');
+      return res.status(204).end();
     }
     return next();
   });
@@ -322,6 +336,57 @@ async function startServer() {
   app.get('/manifest.json', (_req, res) => {
     res.setHeader('Cache-Control', 'no-cache, must-revalidate');
     return res.redirect(302, '/manifest.webmanifest');
+  });
+
+  // =========================================================================
+  // API ROOT & CLOUD RUN HEALTH / READINESS PROBES
+  // =========================================================================
+  app.get('/api', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      service: 'Ludo_Consulting-TechNova API',
+      status: 'ok',
+      environment: IS_PROD ? 'production' : 'development',
+      endpoints: {
+        health: '/api/health',
+        ready: '/api/health/ready',
+        version: '/api/app-version',
+        courses: '/api/public/courses',
+        services: '/api/public/services',
+        products: '/api/public/products',
+      },
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Fast liveness probe for Docker & Google Cloud Run startup/liveness checks
+  app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      status: 'ok',
+      service: 'ludo-consulting-technova-api',
+      uptimeSeconds: Math.round(process.uptime()),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Readiness probe verifying live PostgreSQL Cloud SQL connectivity & runtime mode
+  app.get('/api/health/ready', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const dbStatus = await checkDatabaseHealth();
+    const storageStatus = getPrivateStorageStatus();
+    const ready =
+      dbStatus.ok &&
+      (storageStatus.backend === 'postgres_blob' || storageStatus.bucketConfigured);
+
+    return res.status(ready ? 200 : 503).json({
+      status: ready ? 'ready' : 'degraded',
+      database: dbStatus,
+      storage: storageStatus,
+      aiWorkerMode: getAiWorkerMode(),
+      firebaseProjectConfigured: Boolean(activeFirebaseAdminProjectId),
+      timestamp: new Date().toISOString(),
+    });
   });
 
   app.get('/api/app-version', (_req, res) => {
@@ -2948,32 +3013,57 @@ export class ErrorOverlay extends (typeof HTMLElement !== 'undefined' ? HTMLElem
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(
-      express.static(distDir, {
-        index: false,
-        setHeaders(res, filePath) {
-          const rel = path.relative(distDir, filePath).replace(/\\/g, '/');
-          if (rel === 'sw.js' || rel === 'registerSW.js' || rel === 'version.json') {
-            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-          } else if (rel === 'manifest.webmanifest') {
-            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
-            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
-          } else if (rel === 'index.html') {
-            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
-          } else if (rel.startsWith('assets/') || /^workbox-.*\.js$/.test(rel)) {
-            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-          }
-        },
-      })
-    );
-    app.get('/{*splat}', (_req, res) => {
-      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
+    const apiOnlyMode =
+      process.env.API_ONLY_MODE === 'true' ||
+      !fs.existsSync(path.join(distDir, 'index.html'));
+
+    if (apiOnlyMode) {
+      app.get('/', (_req, res) => {
+        res.setHeader('Cache-Control', 'no-store');
+        return res.json({
+          service: 'Ludo_Consulting-TechNova API',
+          mode: 'api_only',
+          status: 'ok',
+          health: '/api/health',
+          ready: '/api/health/ready',
+          version: '/api/app-version',
+        });
+      });
+      app.use((_req, res) => {
+        return res.status(404).json({ error: 'Ressource introuvable sur le serveur API.' });
+      });
+    } else {
+      app.use(
+        express.static(distDir, {
+          index: false,
+          setHeaders(res, filePath) {
+            const rel = path.relative(distDir, filePath).replace(/\\/g, '/');
+            if (rel === 'sw.js' || rel === 'registerSW.js' || rel === 'version.json') {
+              res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            } else if (rel === 'manifest.webmanifest') {
+              res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+              res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+            } else if (rel === 'index.html') {
+              res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+            } else if (rel.startsWith('assets/') || /^workbox-.*\.js$/.test(rel)) {
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            }
+          },
+        })
+      );
+      app.get('/{*splat}', (_req, res) => {
+        res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+        res.sendFile(path.join(distDir, 'index.html'));
+      });
+    }
   }
 
   const httpServer = http.createServer(app);
-  liveHub.attach(httpServer);
+  // Keep sockets open slightly longer than Google Cloud Run / GFE idle timeout (60s)
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 66_000;
+
+  liveHub.attach(httpServer, { allowedOrigins });
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     if (IS_PROD) {
@@ -2987,10 +3077,37 @@ export class ErrorOverlay extends (typeof HTMLElement !== 'undefined' ? HTMLElem
           '[security] LIVE_TOKEN_SECRET is not configured in production; live session tokens use an ephemeral secret across restarts.'
         );
       }
+      if (process.env.API_ONLY_MODE === 'true' && allowedOrigins.size === 0) {
+        console.warn(
+          '[security] ALLOWED_ORIGINS is empty while API_ONLY_MODE=true; set ALLOWED_ORIGINS=https://ludoconsulting-technova.vercel.app for browser requests.'
+        );
+      }
     }
     console.log(`Ludo_Consulting_Technolova server running on http://0.0.0.0:${PORT}`);
     startAiBackgroundWorker();
   });
+
+  // Graceful shutdown for Google Cloud Run revision rollouts / container stops (SIGTERM)
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[server] Received ${signal}, draining connections...`);
+    stopAiBackgroundWorker();
+    liveHub.closeAll();
+    const forceExitTimer = setTimeout(() => {
+      process.exit(0);
+    }, 8_000);
+    forceExitTimer.unref();
+    httpServer.close(() => {
+      void pool
+        .end()
+        .catch(() => {})
+        .finally(() => process.exit(0));
+    });
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 }
 
 startServer().catch((err) => {

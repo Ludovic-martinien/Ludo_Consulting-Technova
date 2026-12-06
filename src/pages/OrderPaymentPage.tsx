@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useApp } from '../context/AppContext';
+import { resolveApiUrl } from '../lib/apiUrl';
 import { CheckoutStepper } from '../components/checkout/CheckoutStepper';
 import { OrderReceiptView } from '../components/checkout/OrderReceiptView';
 import {
@@ -292,7 +293,7 @@ export function OrderPaymentPage({ reference }: { reference: string }) {
         body: JSON.stringify({ kind: 'product', itemId: productId }),
       });
       const link = document.createElement('a');
-      link.href = res.downloadUrl;
+      link.href = resolveApiUrl(res.downloadUrl);
       link.download = res.fileName;
       document.body.appendChild(link);
       link.click();

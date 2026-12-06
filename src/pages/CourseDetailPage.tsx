@@ -12,6 +12,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { MediaFrame } from '../components/MediaFrame';
 import { enrollmentStatusLabel, formatDate, formatXaf, paymentStatusMeta } from '../lib/format';
+import { resolveApiUrl } from '../lib/apiUrl';
 import { pickLang } from '../lib/i18n';
 import type { Course, PaymentMethod } from '../types/platform';
 
@@ -90,7 +91,7 @@ export function CourseDetailPage({ slug }: { slug: string }) {
         body: JSON.stringify({ kind: 'resource', itemId: resourceId }),
       });
       const link = document.createElement('a');
-      link.href = res.downloadUrl;
+      link.href = resolveApiUrl(res.downloadUrl);
       link.download = res.fileName;
       document.body.appendChild(link);
       link.click();

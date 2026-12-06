@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { MediaFrame } from '../components/MediaFrame';
 import { useApp } from '../context/AppContext';
+import { resolveApiUrl } from '../lib/apiUrl';
 import { BRAND_MEDIA } from '../lib/brandMedia';
 import type {
   LiveAuthorizedCourseHint,
@@ -143,16 +144,37 @@ export function LiveCoursesPage() {
     if (!profile) return;
     let closed = false;
     let es: EventSource | null = null;
+    let reconnectTimer: number | null = null;
+    let attempt = 0;
 
-    (async () => {
+    const scheduleReconnect = () => {
+      if (closed || reconnectTimer !== null) return;
+      const delayMs = Math.min(30_000, 3_000 * Math.pow(2, attempt));
+      attempt = Math.min(attempt + 1, 4);
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        void connectStream();
+      }, delayMs);
+    };
+
+    const connectStream = async () => {
+      if (closed) return;
+      es?.close();
+      es = null;
       try {
         const res = await apiFetch<{ token: string }>('/api/live/notifications/stream-token', {
           method: 'POST',
           requireAuth: true,
         });
         if (closed || !res.token) return;
-        es = new EventSource(`/api/live/notifications/stream?token=${encodeURIComponent(res.token)}`);
-        es.onmessage = (evt) => {
+        const stream = new EventSource(
+          resolveApiUrl(`/api/live/notifications/stream?token=${encodeURIComponent(res.token)}`)
+        );
+        es = stream;
+        stream.onopen = () => {
+          attempt = 0;
+        };
+        stream.onmessage = (evt) => {
           try {
             const msg = JSON.parse(evt.data) as {
               type?: string;
@@ -182,13 +204,26 @@ export function LiveCoursesPage() {
             // ignore
           }
         };
+        stream.onerror = () => {
+          if (closed) return;
+          // If the token expired or Cloud Run dropped the stream permanently, refresh token with backoff
+          if (stream.readyState === EventSource.CLOSED) {
+            scheduleReconnect();
+          }
+        };
       } catch {
-        // Silent if offline
+        // Silent if offline; retry with capped backoff
+        scheduleReconnect();
       }
-    })();
+    };
+
+    void connectStream();
 
     return () => {
       closed = true;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+      }
       es?.close();
     };
   }, [profile, apiFetch, loadData, showToast]);
@@ -218,7 +253,7 @@ export function LiveCoursesPage() {
         `/api/live/recordings/${rec.id}/token`,
         { method: 'POST', requireAuth: true }
       );
-      setActiveRec(res);
+      setActiveRec({ ...res, url: resolveApiUrl(res.url) });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Accès refusé à cet enregistrement.', 'error');
     }

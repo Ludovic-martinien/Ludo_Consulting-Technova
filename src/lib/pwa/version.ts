@@ -1,3 +1,5 @@
+import { resolveApiUrl } from '../apiUrl';
+
 export interface AppVersionInfo {
   name: string;
   shortName: string;
@@ -41,7 +43,7 @@ export function getInstalledVersionInfo(): AppVersionInfo {
 export async function fetchLatestVersionInfo(): Promise<AppVersionInfo | null> {
   if (typeof window === 'undefined' || !navigator.onLine) return null;
   const bust = Date.now();
-  const urls = [`/version.json?t=${bust}`, `/api/app-version?t=${bust}`];
+  const urls = [`/version.json?t=${bust}`, resolveApiUrl(`/api/app-version?t=${bust}`)];
 
   for (const url of urls) {
     try {
@@ -162,7 +164,7 @@ export async function saveResourceForOffline(input: {
     return null;
   }
 
-  const res = await fetch(input.url, { method: 'GET', credentials: 'omit' });
+  const res = await fetch(resolveApiUrl(input.url), { method: 'GET', credentials: 'omit' });
   if (!res.ok) return null;
   const clone = res.clone();
   const blob = await res.blob();

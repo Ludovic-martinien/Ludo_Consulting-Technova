@@ -75,7 +75,7 @@
       "destination": "/manifest.webmanifest"
     },
     {
-      "source": "/((?!api/|__/auth/|__/firebase/|sw\\.js|registerSW\\.js|workbox-.*\\.js|manifest\\.webmanifest|version\\.json|offline\\.html|favicon\\.ico|favicon\\.svg|apple-touch-icon\\.png|icon-.*\\.png|splash/|assets/|src/assets/).*)",
+      "source": "/((?!api(?:/|$)|ws(?:/|$)|__/auth/|__/firebase/|sw\\.js|registerSW\\.js|workbox-.*\\.js|manifest\\.webmanifest|version\\.json|offline\\.html|favicon\\.ico|favicon\\.svg|apple-touch-icon\\.png|icon-.*\\.png|splash/|assets/|src/assets/).*)",
       "destination": "/index.html"
     }
   ]

@@ -3,6 +3,7 @@ import { ArrowLeft, Download, FileText, ShieldCheck, ShoppingBag } from 'lucide-
 import { useApp } from '../context/AppContext';
 import { MediaFrame } from '../components/MediaFrame';
 import { formatXaf } from '../lib/format';
+import { resolveApiUrl } from '../lib/apiUrl';
 import { pickLang } from '../lib/i18n';
 import type { Product } from '../types/platform';
 
@@ -42,7 +43,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
         body: JSON.stringify({ kind: 'product', itemId: product.id }),
       });
       const link = document.createElement('a');
-      link.href = res.downloadUrl;
+      link.href = resolveApiUrl(res.downloadUrl);
       link.download = res.fileName;
       document.body.appendChild(link);
       link.click();

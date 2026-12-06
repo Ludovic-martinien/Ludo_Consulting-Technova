@@ -60,8 +60,21 @@ function resolveReleaseMetadata(command: 'build' | 'serve') {
   };
 }
 
+function buildExternalApiRegex(raw: string | undefined): RegExp | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const escapedOrigin = parsed.origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`^${escapedOrigin}/api(?:/|$)`, 'i');
+  } catch {
+    return null;
+  }
+}
+
 export default defineConfig(({ command }) => {
   const release = resolveReleaseMetadata(command);
+  const externalApiRegex = buildExternalApiRegex(process.env.VITE_API_BASE_URL);
 
   // In dev mode, read existing public/version.json if available to stay synchronized with Express
   if (command === 'serve') {
@@ -185,7 +198,8 @@ export default defineConfig(({ command }) => {
           globIgnores: ['**/splash/**', '**/assets/aistudio/**', 'version.json'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [
-            /^\/api\//,
+            /^\/api(?:\/|$)/,
+            /^\/ws(?:\/|$)/,
             /^\/sw\.js$/,
             /^\/registerSW\.js$/,
             /^\/workbox-.*\.js$/,
@@ -237,9 +251,19 @@ export default defineConfig(({ command }) => {
             // 4. ALL other API routes (private user data, optionalAuth detail routes, auth, payments, live class, SSE, admin, downloads): STRICT NetworkOnly
             {
               urlPattern: ({ url }) =>
-                url.origin === self.location.origin && url.pathname.startsWith('/api/'),
+                url.origin === self.location.origin &&
+                (url.pathname === '/api' || url.pathname.startsWith('/api/')),
               handler: 'NetworkOnly',
             },
+            // 4b. External Cloud Run backend API routes (when VITE_API_BASE_URL is configured at build time): STRICT NetworkOnly
+            ...(externalApiRegex
+              ? [
+                  {
+                    urlPattern: externalApiRegex,
+                    handler: 'NetworkOnly' as const,
+                  },
+                ]
+              : []),
             // 5. Google Fonts stylesheets
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

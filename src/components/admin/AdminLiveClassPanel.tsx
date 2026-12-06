@@ -26,6 +26,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { downloadCsv } from '../../lib/adminCsv';
+import { resolveApiUrl } from '../../lib/apiUrl';
 import { formatDateTime } from '../../lib/format';
 import { LiveCourseLauncher } from '../live/LiveCourseLauncher';
 import type {
@@ -434,7 +435,7 @@ export function AdminLiveClassPanel({ apiFetch, showToast, onNavigate }: AdminLi
         `/api/live/recordings/${rec.id}/token`,
         { method: 'POST', requireAuth: true }
       );
-      setPlayingRec({ title: res.title, url: res.url });
+      setPlayingRec({ title: res.title, url: resolveApiUrl(res.url) });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Lecture impossible.', 'error');
     }

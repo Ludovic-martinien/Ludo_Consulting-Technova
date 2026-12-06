@@ -7,6 +7,12 @@ import {
   setPersistence,
 } from 'firebase/auth';
 import bundledConfig from '../../firebase-applet-config.json';
+import {
+  API_BASE_URL,
+  normalizeApiBaseUrl,
+  resolveApiUrl,
+  resolveWsUrl,
+} from './apiUrl';
 
 function cleanEnv(envValue: string | undefined): string {
   return typeof envValue === 'string' ? envValue.trim() : '';
@@ -24,18 +30,9 @@ function extractProjectNumberFromAppId(appId: string): string {
   return match?.[1] || '';
 }
 
-function resolveApiBaseUrl(): string {
-  const raw = cleanEnv(import.meta.env.VITE_API_BASE_URL);
-  if (!raw) return '';
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return '';
-    }
-    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
-  } catch {
-    return '';
-  }
+function isAiStudioPreviewHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  return /^ais-(?:dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(window.location.hostname);
 }
 
 const envApiKey = cleanEnv(import.meta.env.VITE_FIREBASE_API_KEY);
@@ -45,26 +42,53 @@ const envStorageBucket = cleanEnv(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET);
 const envMessagingSenderId = cleanEnv(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID);
 const envAppId = cleanEnv(import.meta.env.VITE_FIREBASE_APP_ID);
 const envMeasurementId = cleanEnv(import.meta.env.VITE_FIREBASE_MEASUREMENT_ID);
+const forceEnvInPreview =
+  cleanEnv(import.meta.env.VITE_FIREBASE_FORCE_ENV_IN_PREVIEW).toLowerCase() === 'true';
 
 const bundledProjectId = cleanEnv(bundledConfig.projectId);
 const bundledSenderId = cleanEnv(bundledConfig.messagingSenderId);
+const bundledApiKey = cleanEnv(bundledConfig.apiKey);
+const bundledAuthDomain = normalizeAuthDomain(cleanEnv(bundledConfig.authDomain));
+const bundledAppId = cleanEnv(bundledConfig.appId);
+const hasCompleteBundledConfig = Boolean(
+  bundledProjectId && bundledApiKey && bundledAuthDomain && bundledAppId
+);
 const envAppIdSender = extractProjectNumberFromAppId(envAppId);
 
 // Detect whether environment variables target a DIFFERENT Firebase project than
-// firebase-applet-config.json (e.g. gen-lang-client-0943139677 vs formidable-parser-t5xj8).
+// firebase-applet-config.json (e.g. ludo-consulting-technova vs formidable-parser-t5xj8).
 // Never silently mix keys across two distinct Firebase projects.
 const targetsDifferentProject =
   (Boolean(envProjectId) && envProjectId !== bundledProjectId) ||
   (Boolean(envMessagingSenderId) && envMessagingSenderId !== bundledSenderId) ||
   (Boolean(envAppIdSender) && envAppIdSender !== bundledSenderId) ||
-  (Boolean(envApiKey) && envApiKey !== cleanEnv(bundledConfig.apiKey));
+  (Boolean(envApiKey) && envApiKey !== bundledApiKey);
+
+// On ephemeral Google AI Studio preview hosts (ais-dev-*.run.app / ais-pre-*.run.app),
+// external production Firebase projects reject popups with auth/unauthorized-domain unless
+// manually allowlisted. Use the pre-authorized bundled applet project in preview (accepted by
+// the server's strict per-project verifier allowlist), while keeping production VITE_FIREBASE_*
+// active on Vercel and all other hosts.
+const useBundledForPreview =
+  targetsDifferentProject && hasCompleteBundledConfig && isAiStudioPreviewHost() && !forceEnvInPreview;
 
 let resolvedConfig: FirebaseOptions;
 let configSource: 'env' | 'bundled' | 'bundled+authDomain-override' = 'bundled';
 const missingEnvVars: string[] = [];
 let mismatchReason = '';
 
-if (targetsDifferentProject) {
+if (useBundledForPreview) {
+  configSource = 'bundled';
+  resolvedConfig = {
+    apiKey: bundledApiKey,
+    authDomain: bundledAuthDomain,
+    projectId: bundledProjectId,
+    storageBucket: cleanEnv(bundledConfig.storageBucket),
+    messagingSenderId: bundledSenderId,
+    appId: bundledAppId,
+    measurementId: cleanEnv(bundledConfig.measurementId) || undefined,
+  };
+} else if (targetsDifferentProject) {
   configSource = 'env';
   const effectiveProjectId = envProjectId;
   const effectiveAuthDomain =
@@ -151,14 +175,7 @@ export const firebaseConfigStatus = {
     resolvedConfig.authDomain === window.location.hostname,
 };
 
-export const API_BASE_URL = resolveApiBaseUrl();
-
-export function resolveApiUrl(url: string): string {
-  if (!API_BASE_URL) return url;
-  if (/^https?:\/\//i.test(url)) return url;
-  if (url.startsWith('/api/')) return `${API_BASE_URL}${url}`;
-  return url;
-}
+export { API_BASE_URL, normalizeApiBaseUrl, resolveApiUrl, resolveWsUrl };
 
 // Safe initialization: avoid white-screen crash if a partial env override leaves keys missing.
 // signInWithGoogle checks firebaseConfigStatus.isValid BEFORE attempting any OAuth call.

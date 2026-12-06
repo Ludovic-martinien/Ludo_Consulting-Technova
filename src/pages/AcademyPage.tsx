@@ -3,6 +3,7 @@ import { ArrowRight, Calendar, Users } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { MediaFrame } from '../components/MediaFrame';
 import { formatDate, formatXaf } from '../lib/format';
+import { resolveApiUrl } from '../lib/apiUrl';
 import { pickLang } from '../lib/i18n';
 import type { Course } from '../types/platform';
 
@@ -17,7 +18,7 @@ export function AcademyPage() {
     let active = true;
     const load = async () => {
       try {
-        const res = await fetch('/api/public/courses');
+        const res = await fetch(resolveApiUrl('/api/public/courses'));
         if (!res.ok) throw new Error('Impossible de charger le catalogue des formations.');
         const data = (await res.json()) as Course[];
         if (active) setCourses(data);

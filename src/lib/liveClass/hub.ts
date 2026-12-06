@@ -42,9 +42,10 @@ class LudoLiveHub {
   private userStreams = new Map<number, Set<Response>>();
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
-  attach(httpServer: HttpServer): void {
+  attach(httpServer: HttpServer, opts?: { allowedOrigins?: ReadonlySet<string> }): void {
     if (this.wss) return;
     this.wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
+    const allowedOrigins = opts?.allowedOrigins;
 
     httpServer.on('upgrade', (req: IncomingMessage, socket, head) => {
       try {
@@ -54,6 +55,32 @@ class LudoLiveHub {
           socket.destroy();
           return;
         }
+
+        // Cross-origin WebSocket protection when ALLOWED_ORIGINS is configured (e.g. Cloud Run)
+        const rawOrigin =
+          typeof req.headers.origin === 'string'
+            ? req.headers.origin.trim().replace(/\/+$/, '')
+            : '';
+        if (rawOrigin && allowedOrigins && allowedOrigins.size > 0) {
+          const reqHost = (req.headers['x-forwarded-host'] || req.headers.host || '')
+            .toString()
+            .split(',')[0]
+            .trim()
+            .toLowerCase();
+          let originHost = '';
+          try {
+            originHost = new URL(rawOrigin).host.toLowerCase();
+          } catch {
+            originHost = '';
+          }
+          const isSameHost = Boolean(reqHost && originHost && reqHost === originHost);
+          if (!isSameHost && !allowedOrigins.has(rawOrigin)) {
+            socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+            socket.destroy();
+            return;
+          }
+        }
+
         const token = url.searchParams.get('token') || '';
         const claims = verifyLiveRoomToken(token);
         if (!claims) {
@@ -96,6 +123,50 @@ class LudoLiveHub {
     }, 25_000);
     if (typeof this.heartbeatTimer.unref === 'function') {
       this.heartbeatTimer.unref();
+    }
+  }
+
+  closeAll(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    for (const peers of this.rooms.values()) {
+      for (const peer of peers.values()) {
+        if (peer.ws && peer.ws.readyState === WebSocket.OPEN) {
+          try {
+            peer.ws.close(1001, 'Server restarting');
+          } catch {
+            // ignore
+          }
+        }
+        if (peer.sse && !peer.sse.writableEnded) {
+          try {
+            peer.sse.end();
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+    for (const streams of this.userStreams.values()) {
+      for (const res of streams) {
+        if (!res.writableEnded) {
+          try {
+            res.end();
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+    if (this.wss) {
+      try {
+        this.wss.close();
+      } catch {
+        // ignore
+      }
+      this.wss = null;
     }
   }
 
@@ -203,6 +274,7 @@ class LudoLiveHub {
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
+    res.write('retry: 3000\n\n');
 
     const connectionId = `sse-${claims.userId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const peer: RoomPeer = {
@@ -230,6 +302,7 @@ class LudoLiveHub {
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
+    res.write('retry: 4000\n\n');
 
     let set = this.userStreams.get(userId);
     if (!set) {

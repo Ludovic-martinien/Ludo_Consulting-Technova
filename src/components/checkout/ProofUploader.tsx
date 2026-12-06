@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Download, Eye, FileText, Image as ImageIcon, Trash2, UploadCloud, X } from 'lucide-react';
-import { auth } from '../../lib/firebase';
+import { auth, resolveApiUrl } from '../../lib/firebase';
 import { formatFileSize } from '../../lib/format';
 import type { Lang } from '../../types/platform';
 
@@ -236,9 +236,12 @@ export function AuthenticatedProofActions({
     const user = auth.currentUser;
     if (!user) throw new Error('Session expirée. Veuillez vous reconnecter.');
     const token = await user.getIdToken();
-    const res = await fetch(`/api/payments/${paymentId}/proof-file${inline ? '?inline=1' : ''}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    const res = await fetch(
+      resolveApiUrl(`/api/payments/${paymentId}/proof-file${inline ? '?inline=1' : ''}`),
+      {
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
     if (!res.ok) {
       let msg = `Erreur HTTP ${res.status}`;
       try {
