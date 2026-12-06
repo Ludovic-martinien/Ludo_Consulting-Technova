@@ -19,12 +19,13 @@ function isConfiguredAdminEmail(email: string): boolean {
 export async function getOrCreateProfile(params: {
   uid: string;
   email: string;
+  emailVerified?: boolean;
   fullName?: string;
   avatarUrl?: string;
 }) {
   try {
     const email = params.email.trim().toLowerCase();
-    const shouldBeAdmin = isConfiguredAdminEmail(email);
+    const shouldBeAdmin = params.emailVerified === true && isConfiguredAdminEmail(email);
 
     const existing = await db
       .select()

@@ -1,7 +1,7 @@
 import type { Request, Response, NextFunction } from 'express';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { eq } from 'drizzle-orm';
-import { adminAuth } from '../lib/firebase-admin.ts';
+import { isAudienceMismatchError, verifyFirebaseIdToken } from '../lib/firebase-admin.ts';
 import { getOrCreateProfile } from '../db/repository.ts';
 import { db } from '../db/index.ts';
 import { auditLogs, profiles } from '../db/schema.ts';
@@ -103,13 +103,14 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
   }
 
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
+    const decoded = await verifyFirebaseIdToken(token);
     if (!decoded.email) {
       return res.status(401).json({ error: 'Compte sans adresse e-mail vérifiable.' });
     }
     const profile = await getOrCreateProfile({
       uid: decoded.uid,
       email: decoded.email,
+      emailVerified: decoded.email_verified === true,
       fullName: decoded.name || '',
       avatarUrl: decoded.picture || '',
     });
@@ -157,10 +158,16 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
     touchLastLoginAsync(profile.id);
     return next();
   } catch (error) {
-    console.error(
-      'Auth verification failed:',
-      error instanceof Error ? error.message : String(error)
-    );
+    const message = error instanceof Error ? error.message : String(error);
+    if (isAudienceMismatchError(error)) {
+      console.warn(`[auth] Rejected token from non-allowlisted Firebase project: ${message}`);
+      return res.status(401).json({
+        code: 'FIREBASE_PROJECT_MISMATCH',
+        error:
+          'Votre session provient d’un autre projet Firebase. Veuillez vous reconnecter.',
+      });
+    }
+    console.warn(`[auth] Token verification failed: ${message}`);
     return res.status(401).json({ error: 'Session expirée ou jeton invalide. Reconnectez-vous.' });
   }
 };
@@ -174,11 +181,12 @@ export const optionalAuth = async (req: AuthRequest, _res: Response, next: NextF
   if (!token) return next();
 
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
+    const decoded = await verifyFirebaseIdToken(token);
     if (decoded.email) {
       const profile = await getOrCreateProfile({
         uid: decoded.uid,
         email: decoded.email,
+        emailVerified: decoded.email_verified === true,
         fullName: decoded.name || '',
         avatarUrl: decoded.picture || '',
       });

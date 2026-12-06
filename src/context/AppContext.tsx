@@ -312,19 +312,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           });
           if (!res.ok) {
             let serverMsg: string | undefined;
+            let serverCode: string | undefined;
             try {
               const ct = res.headers.get('content-type') || '';
               if (ct.includes('application/json')) {
-                const payload = (await res.json()) as { error?: unknown };
+                const payload = (await res.json()) as { error?: unknown; code?: unknown };
                 if (typeof payload.error === 'string' && payload.error.trim()) {
                   serverMsg = payload.error.trim();
+                }
+                if (typeof payload.code === 'string' && payload.code.trim()) {
+                  serverCode = payload.code.trim();
                 }
               }
             } catch {
               // ignore non-JSON error body
             }
+            if (res.status === 401 && serverCode === 'FIREBASE_PROJECT_MISMATCH') {
+              void signOut(auth).catch(() => {});
+            }
             const mapped = buildSessionSyncError(res.status, langRef.current, serverMsg);
-            logAuthError('profile-sync', { status: res.status, serverMsg }, mapped);
+            logAuthError('profile-sync', { status: res.status, serverMsg, serverCode }, mapped);
             setProfile(null);
             return { profile: null, error: mapped };
           }
