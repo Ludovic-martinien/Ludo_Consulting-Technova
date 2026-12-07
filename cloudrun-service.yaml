@@ -1,0 +1,179 @@
+# =============================================================================
+# Ludo_Consulting-TechNova — Google Cloud Run Declarative Service Manifest
+# Project ID: festive-ray-517009-r3 | Project Number: 194757022023 | Region: us-east1
+# Cloud SQL Instance: festive-ray-517009-r3:us-east1:ludo-consulting-technova
+# Firebase Auth Project (cross-project, distinct): ludo-consulting-technova
+#
+# IMPORTANT:
+#  - ZERO secrets are stored in this file (all sensitive values reference Secret Manager).
+#  - Replace `IMAGE_TAG` before applying, or deploy with the commands in DEPLOYMENT_CLOUD_RUN.md.
+#  - Verify SQL_DB_NAME, SQL_USER, and PRIVATE_STORAGE_BUCKET match your real resources first.
+#  - maxScale is intentionally pinned to 1 because LUDO LIVE CLASS WebSocket/SSE rooms and
+#    rate-limit buckets currently live in memory. Increase only after adding Redis + LiveKit SFU.
+# =============================================================================
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: ludo-consulting-api
+  labels:
+    cloud.googleapis.com/location: us-east1
+    app.kubernetes.io/name: ludo-consulting-api
+    app.kubernetes.io/part-of: ludo-consulting-technova
+  annotations:
+    run.googleapis.com/ingress: all
+    run.googleapis.com/launch-stage: GA
+    run.googleapis.com/description: "Backend Express 4 + WebSocket + SSE pour Ludo_Consulting-TechNova"
+spec:
+  template:
+    metadata:
+      annotations:
+        # 2nd gen execution environment for improved networking & Cloud SQL socket latency
+        run.googleapis.com/execution-environment: gen2
+        # Always allocate CPU while handling WebSocket/SSE connections & graceful shutdowns
+        run.googleapis.com/cpu-throttling: "false"
+        # Single warm instance protects in-memory WebSocket rooms / SSE streams / rate limits
+        autoscaling.knative.dev/minScale: "1"
+        autoscaling.knative.dev/maxScale: "1"
+        # Sticky sessions for WebSocket / SSE reconnect stability
+        run.googleapis.com/sessionAffinity: "true"
+        # Attach existing Cloud SQL PostgreSQL instance via Unix socket (/cloudsql/...)
+        run.googleapis.com/cloudsql-instances: festive-ray-517009-r3:us-east1:ludo-consulting-technova
+        # Ensure startup succeeds cleanly before routing traffic
+        run.googleapis.com/startup-cpu-boost: "true"
+    spec:
+      serviceAccountName: ludo-cloudrun-sa@festive-ray-517009-r3.iam.gserviceaccount.com
+      # Up to 60 minutes for WebSocket (LUDO LIVE CLASS) & long-lived SSE notification streams
+      timeoutSeconds: 3600
+      containerConcurrency: 80
+      containers:
+        - name: ludo-api
+          image: us-east1-docker.pkg.dev/festive-ray-517009-r3/ludo-consulting/ludo-consulting-api:IMAGE_TAG
+          ports:
+            - name: http1
+              containerPort: 8080
+          resources:
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          env:
+            # --- Runtime mode ---
+            - name: NODE_ENV
+              value: "production"
+            - name: API_ONLY_MODE
+              value: "true"
+            - name: APP_URL
+              value: "https://ludoconsulting-technova.vercel.app"
+            - name: ALLOWED_ORIGINS
+              value: "https://ludoconsulting-technova.vercel.app"
+
+            # --- Cross-project Firebase Authentication (RS256 public key verification) ---
+            - name: FIREBASE_PROJECT_ID
+              value: "ludo-consulting-technova"
+
+            # --- Cloud SQL PostgreSQL (Unix socket via Cloud Run connector) ---
+            - name: SQL_HOST
+              value: "/cloudsql/festive-ray-517009-r3:us-east1:ludo-consulting-technova"
+            - name: SQL_DB_NAME
+              value: "ludo_consulting_prod" # <-- Remplacez par le nom exact vérifié via gcloud sql databases list
+            - name: SQL_USER
+              value: "ludo_app_user" # <-- Remplacez par le nom exact vérifié via gcloud sql users list
+            - name: SQL_POOL_MAX
+              value: "10"
+            - name: SQL_SSL
+              value: "false"
+            - name: SQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ludo-sql-password
+                  key: latest
+
+            # --- Persistent Private File Storage (Google Cloud Storage) ---
+            # Passez à "postgres_blob" temporairement si le bucket GCS n'est pas encore créé.
+            - name: PRIVATE_STORAGE_BACKEND
+              value: "gcs"
+            - name: PRIVATE_STORAGE_BUCKET
+              value: "ludo-consulting-private-festive-ray-517009-r3"
+            - name: GCS_SIGNER_SERVICE_ACCOUNT_EMAIL
+              value: "ludo-cloudrun-sa@festive-ray-517009-r3.iam.gserviceaccount.com"
+
+            # --- Async AI Worker (triggered by Cloud Scheduler -> POST /api/cron/ai-tick) ---
+            - name: AI_WORKER_MODE
+              value: "cron_only"
+
+            # --- RBAC Bootstrap Admin ---
+            - name: ADMIN_EMAILS
+              value: "lichtensteinerleroitelet@gmail.com"
+
+            # --- SasPay (kept inactive in sandbox until explicit production activation) ---
+            - name: SASPAY_ENV
+              value: "sandbox"
+
+            # --- Cryptographic Signing Secrets (Google Secret Manager) ---
+            - name: DOWNLOAD_TOKEN_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: ludo-download-token-secret
+                  key: latest
+            - name: LIVE_TOKEN_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: ludo-live-token-secret
+                  key: latest
+            - name: CRON_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: ludo-cron-secret
+                  key: latest
+
+            # --- Optional Server Secrets (uncomment once created in Secret Manager) ---
+            # - name: GEMINI_API_KEY
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: ludo-gemini-api-key
+            #       key: latest
+            # - name: SASPAY_SECRET_KEY
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: ludo-saspay-secret-key
+            #       key: latest
+            # - name: SASPAY_WEBHOOK_SECRET
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: ludo-saspay-webhook-secret
+            #       key: latest
+            # - name: EMAIL_API_KEY
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: ludo-email-api-key
+            #       key: latest
+            # - name: LIVEKIT_URL
+            #   value: "wss://your-project.livekit.cloud"
+            # - name: LIVEKIT_API_KEY
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: ludo-livekit-api-key
+            #       key: latest
+            # - name: LIVEKIT_API_SECRET
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: ludo-livekit-api-secret
+            #       key: latest
+
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 12
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 8080
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+  traffic:
+    - percent: 100
+      latestRevision: true

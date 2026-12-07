@@ -226,7 +226,8 @@ async function startServer() {
     return next();
   });
 
-  // Preserve rawBody for webhook signature verification (skip only proof upload route which uses route-scoped 8mb parser)
+  // Preserve rawBody for payment webhook HMAC verification while skipping routes
+  // that mount their own larger JSON parser or raw text webhook parser.
   const defaultJsonParser = express.json({
     limit: '1mb',
     verify: (req, _res, buf) => {
@@ -237,7 +238,10 @@ async function startServer() {
     if (
       req.method === 'POST' &&
       (/^\/api\/payments\/\d+\/submit-proof\/?$/.test(req.path) ||
-        /^\/api\/files\/private\/?$/.test(req.path))
+        /^\/api\/files\/private\/?$/.test(req.path) ||
+        /^\/api\/live\/sessions\/\d+\/documents\/?$/.test(req.path) ||
+        /^\/api\/live\/sessions\/\d+\/recordings\/stop\/?$/.test(req.path) ||
+        /^\/api\/live\/webhooks\/livekit\/?$/.test(req.path))
     ) {
       return next();
     }
@@ -359,8 +363,8 @@ async function startServer() {
     });
   });
 
-  // Fast liveness probe for Docker & Google Cloud Run startup/liveness checks
-  app.get('/api/health', (_req, res) => {
+  // Fast liveness probes for Docker & Google Cloud Run startup/liveness checks
+  const healthHandler = (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     return res.json({
       status: 'ok',
@@ -368,7 +372,9 @@ async function startServer() {
       uptimeSeconds: Math.round(process.uptime()),
       timestamp: new Date().toISOString(),
     });
-  });
+  };
+  app.get('/api/health', healthHandler);
+  app.get('/health', healthHandler);
 
   // Readiness probe verifying live PostgreSQL Cloud SQL connectivity & runtime mode
   app.get('/api/health/ready', async (_req, res) => {
@@ -3051,7 +3057,7 @@ export class ErrorOverlay extends (typeof HTMLElement !== 'undefined' ? HTMLElem
           },
         })
       );
-      app.get('/{*splat}', (_req, res) => {
+      app.get('*', (_req, res) => {
         res.setHeader('Cache-Control', 'no-cache, must-revalidate');
         res.sendFile(path.join(distDir, 'index.html'));
       });

@@ -1140,6 +1140,7 @@ export function LiveRoomPage({ sessionCode }: Props) {
     setRecBusy(true);
     try {
       let fileBase64: string | undefined;
+      let storedFileId: number | undefined;
       let mimeType = 'video/webm';
       const durationSeconds = recStartTsRef.current
         ? Math.max(1, Math.floor((Date.now() - recStartTsRef.current) / 1000))
@@ -1151,21 +1152,63 @@ export function LiveRoomPage({ sessionCode }: Props) {
           rec.onstop = () => resolve();
           rec.stop();
         });
-        mimeType = rec.mimeType || 'video/webm';
+        mimeType = (rec.mimeType || 'video/webm').split(';')[0].trim() || 'video/webm';
         const blob = new Blob(recChunksRef.current, { type: mimeType });
-        if (blob.size > 0 && blob.size <= 24 * 1024 * 1024) {
-          fileBase64 = await fileToBase64(blob);
-        } else if (blob.size > 24 * 1024 * 1024) {
-          showToast(
-            'Fichier > 24 Mo : téléchargement local proposé (configurez LiveKit Egress pour les longs enregistrements serveur).',
-            'info'
-          );
-          const a = document.createElement('a');
-          a.href = URL.createObjectURL(blob);
-          a.download = `ludo-live-${grant.session.sessionCode}.webm`;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
+        if (blob.size > 0) {
+          const ext = mimeType.includes('mp4') ? 'mp4' : mimeType.includes('ogg') ? 'ogv' : 'webm';
+          const fileName = `ludo-live-${grant.session.sessionCode}.${ext}`;
+
+          // 1. Prefer direct Google Cloud Storage signed PUT URL (supports large videos up to 500 MiB)
+          try {
+            const ticket = await sendLiveFetch<{
+              mode: 'gcs_signed_url' | 'inline_base64';
+              storedFileId?: number;
+              uploadUrl?: string;
+              requiredHeaders?: Record<string, string>;
+              maxInlineBytes?: number;
+            }>(`/api/live/sessions/${grant.session.id}/recordings/upload-url`, {
+              method: 'POST',
+              body: JSON.stringify({
+                recordingId: activeRecordingId || undefined,
+                fileName,
+                mimeType,
+                sizeBytes: blob.size,
+              }),
+            });
+
+            if (ticket.mode === 'gcs_signed_url' && ticket.uploadUrl && ticket.storedFileId) {
+              const putRes = await fetch(ticket.uploadUrl, {
+                method: 'PUT',
+                headers: ticket.requiredHeaders || { 'Content-Type': mimeType },
+                body: blob,
+              });
+              if (!putRes.ok) {
+                throw new Error(`Échec du transfert direct GCS (HTTP ${putRes.status}).`);
+              }
+              storedFileId = ticket.storedFileId;
+            }
+          } catch (directErr) {
+            console.warn('[live-recording] Direct GCS upload skipped:', directErr);
+          }
+
+          // 2. Fallback to inline base64 (safe under Cloud Run 32 MiB HTTP/1.1 request body cap)
+          const maxInlineBytes = 22 * 1024 * 1024;
+          if (!storedFileId) {
+            if (blob.size <= maxInlineBytes) {
+              fileBase64 = await fileToBase64(blob);
+            } else {
+              showToast(
+                'Fichier > 22 Mo et URL signée GCS indisponible : téléchargement local proposé.',
+                'info'
+              );
+              const a = document.createElement('a');
+              a.href = URL.createObjectURL(blob);
+              a.download = fileName;
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+            }
+          }
         }
         recorderRef.current = null;
         recChunksRef.current = [];
@@ -1181,6 +1224,7 @@ export function LiveRoomPage({ sessionCode }: Props) {
             durationSeconds,
             retentionDays: recRetentionDays,
             fileBase64,
+            storedFileId,
           }),
         }
       );

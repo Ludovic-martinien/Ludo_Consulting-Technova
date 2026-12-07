@@ -21,8 +21,24 @@ import {
   liveSessions,
   notifications,
   profiles,
+  storedFiles,
   teacherAssignments,
 } from '../db/schema.ts';
+import {
+  createDirectGcsVideoUploadUrl,
+  deletePrivateFile,
+  formatStoredFileRef,
+  getPrivateStorageStatus,
+  getStoredFileMeta,
+  inspectGcsObject,
+  MAX_GCS_DIRECT_VIDEO_BYTES,
+  openGcsObjectStream,
+  parseStoredFileRef,
+  readPrivateFile,
+  savePrivateFile,
+  tryCreateGcsSignedReadUrl,
+  verifyMagicBytesForMime,
+} from '../lib/storage/privateFileStore.ts';
 import { createUserNotification } from '../db/repository.ts';
 import { optionalAuth, requireAuth, requireRole, type AuthRequest } from '../middleware/auth.ts';
 import { createRateLimiter } from '../middleware/rateLimit.ts';
@@ -580,6 +596,14 @@ const stopRecordingSchema = z.object({
   durationSeconds: z.number().int().min(0).max(43200).optional().default(0),
   retentionDays: z.number().int().min(7).max(365).optional().default(90),
   fileBase64: z.string().optional(),
+  storedFileId: z.number().int().positive().optional(),
+});
+
+const requestRecordingUploadUrlSchema = z.object({
+  recordingId: z.number().int().positive().optional(),
+  fileName: z.string().trim().min(1).max(160).optional().default('enregistrement.webm'),
+  mimeType: z.string().trim().min(3).max(100).default('video/webm'),
+  sizeBytes: z.number().int().positive().max(MAX_GCS_DIRECT_VIDEO_BYTES),
 });
 
 const aiGuardAskSchema = z.object({
@@ -602,7 +626,9 @@ export function registerLiveClassRoutes(app: Express): void {
     keyPrefix: 'live-ai-guard',
   });
   const docJsonParser = express.json({ limit: '15mb' });
-  const recJsonParser = express.json({ limit: '36mb' });
+  // Stay under Cloud Run HTTP/1.1 32 MiB request body cap (~22 MiB raw video in base64);
+  // larger videos use direct GCS V4 signed PUT via /recordings/upload-url.
+  const recJsonParser = express.json({ limit: '31mb' });
 
   const adminOnly = [requireAuth, requireRole(['admin'])];
   const teacherOrAdmin = [requireAuth, requireRole(['instructor', 'admin'])];
@@ -1598,13 +1624,23 @@ export function registerLiveClassRoutes(app: Express): void {
         });
       }
 
-      ensureLiveStorageDirs();
-      const storageFileName = `doc-s${id}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${safeFmt.ext}`;
-      const targetPath = resolveLiveDocPath(storageFileName);
-      if (!targetPath) return res.status(400).json({ error: 'Chemin de stockage invalide.' });
-
-      const sha256Hash = crypto.createHash('sha256').update(buf).digest('hex');
-      fs.writeFileSync(targetPath, buf);
+      const safeOriginalName = sanitizeDownloadFilename(
+        parsed.data.fileName,
+        `document.${safeFmt.ext}`
+      );
+      const savedMeta = await savePrivateFile({
+        buffer: buf,
+        originalName: safeOriginalName,
+        mimeType: safeFmt.mime,
+        category: 'live_document',
+        entityType: 'live_session',
+        entityId: id,
+        ownerProfileId: ctx.claims.userId,
+        uploadedBy: ctx.claims.userId,
+        isPrivate: true,
+        maxBytes: MAX_LIVE_DOC_BYTES,
+      });
+      const storageFileName = formatStoredFileRef(savedMeta.id);
 
       if (parsed.data.presentNow) {
         await db
@@ -1620,11 +1656,11 @@ export function registerLiveClassRoutes(app: Express): void {
           courseId: ctx.claims.courseId,
           uploadedBy: ctx.claims.userId,
           title: parsed.data.title,
-          originalFileName: sanitizeDownloadFilename(parsed.data.fileName, `document.${safeFmt.ext}`),
+          originalFileName: safeOriginalName,
           storageFileName,
           mimeType: safeFmt.mime,
-          sizeBytes: buf.length,
-          sha256Hash,
+          sizeBytes: savedMeta.sizeBytes,
+          sha256Hash: savedMeta.sha256,
           isPresented: parsed.data.presentNow,
         })
         .returning();
@@ -1713,9 +1749,14 @@ export function registerLiveClassRoutes(app: Express): void {
         .limit(1);
       if (!doc) return res.status(404).json({ error: 'Document introuvable.' });
 
-      const filePath = resolveLiveDocPath(doc.storageFileName);
-      if (filePath && fs.existsSync(filePath)) {
-        fs.unlinkSync(filePath);
+      const storedDocId = parseStoredFileRef(doc.storageFileName);
+      if (storedDocId) {
+        await deletePrivateFile(storedDocId);
+      } else {
+        const filePath = resolveLiveDocPath(doc.storageFileName);
+        if (filePath && fs.existsSync(filePath)) {
+          fs.unlinkSync(filePath);
+        }
       }
       await db.delete(liveDocuments).where(eq(liveDocuments.id, docId));
 
@@ -1768,21 +1809,38 @@ export function registerLiveClassRoutes(app: Express): void {
     const [doc] = await db.select().from(liveDocuments).where(eq(liveDocuments.id, docId)).limit(1);
     if (!doc) return res.status(404).json({ error: 'Document introuvable.' });
 
-    const filePath = resolveLiveDocPath(doc.storageFileName);
-    if (!filePath || !fs.existsSync(filePath)) {
-      return res.status(404).json({ error: 'Fichier physique introuvable.' });
-    }
-
     const isInline =
       req.query.download !== '1' &&
       (doc.mimeType === 'application/pdf' ||
         doc.mimeType.startsWith('image/') ||
         doc.mimeType.startsWith('text/plain'));
+    const safeName = sanitizeDownloadFilename(doc.originalFileName, 'document');
+    const disposition = `${isInline ? 'inline' : 'attachment'}; filename="${safeName}"`;
+
+    // 1. Persistent private storage (GCS or PostgreSQL stored_file_blobs)
+    const storedDocId = parseStoredFileRef(doc.storageFileName);
+    if (storedDocId) {
+      const persistent = await readPrivateFile(storedDocId);
+      if (!persistent) {
+        return res.status(404).json({ error: 'Fichier introuvable dans le stockage persistant.' });
+      }
+      res.setHeader('Content-Type', doc.mimeType || persistent.meta.mimeType);
+      res.setHeader('Content-Length', String(persistent.buffer.length));
+      res.setHeader('Content-Disposition', disposition);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+      return res.send(persistent.buffer);
+    }
+
+    // 2. Legacy local disk fallback (read-only compatibility for older dev records)
+    const filePath = resolveLiveDocPath(doc.storageFileName);
+    if (!filePath || !fs.existsSync(filePath)) {
+      return res.status(404).json({ error: 'Fichier physique introuvable.' });
+    }
+
     res.setHeader('Content-Type', doc.mimeType);
-    res.setHeader(
-      'Content-Disposition',
-      `${isInline ? 'inline' : 'attachment'}; filename="${sanitizeDownloadFilename(doc.originalFileName, 'document')}"`
-    );
+    res.setHeader('Content-Disposition', disposition);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store');
     return res.sendFile(filePath);
   });
@@ -1884,6 +1942,83 @@ export function registerLiveClassRoutes(app: Express): void {
     }
   );
 
+  // Direct GCS V4 signed PUT upload URL for large Live Class video recordings (up to 500 MiB)
+  app.post(
+    '/api/live/sessions/:id/recordings/upload-url',
+    requireAuth,
+    async (req: AuthRequest, res: Response) => {
+      const id = parsePositiveInt(getParam(req, 'id'));
+      if (!id) return res.status(400).json({ error: 'Session invalide.' });
+      const ctx = await resolveVerifiedRoomContext(req, id);
+      if (ctx.error) return res.status(ctx.error.status).json(ctx.error.body);
+      if (ctx.claims.roomRole !== 'admin' && ctx.claims.roomRole !== 'teacher') {
+        return res.status(403).json({ error: 'Action réservée au modérateur.' });
+      }
+
+      const parsed = requestRecordingUploadUrlSchema.safeParse(req.body || {});
+      if (!parsed.success) return res.status(400).json({ error: formatZodError(parsed.error) });
+
+      const storageStatus = getPrivateStorageStatus();
+      if (storageStatus.backend !== 'gcs' || !storageStatus.bucketConfigured) {
+        return res.json({
+          mode: 'inline_base64',
+          maxInlineBytes: 22 * 1024 * 1024,
+          reason: 'gcs_not_enabled',
+        });
+      }
+
+      const [existingRec] = parsed.data.recordingId
+        ? await db
+            .select()
+            .from(liveRecordings)
+            .where(and(eq(liveRecordings.id, parsed.data.recordingId), eq(liveRecordings.sessionId, id)))
+            .limit(1)
+        : await db
+            .select()
+            .from(liveRecordings)
+            .where(and(eq(liveRecordings.sessionId, id), eq(liveRecordings.status, 'recording')))
+            .orderBy(desc(liveRecordings.createdAt))
+            .limit(1);
+
+      if (!existingRec) {
+        return res.status(404).json({ error: 'Aucun enregistrement actif trouvé pour cette session.' });
+      }
+
+      try {
+        const direct = await createDirectGcsVideoUploadUrl({
+          originalName: parsed.data.fileName,
+          mimeType: parsed.data.mimeType,
+          declaredSizeBytes: parsed.data.sizeBytes,
+          entityType: 'live_recording',
+          entityId: existingRec.id,
+          uploadedBy: ctx.claims.userId,
+          ownerProfileId: ctx.claims.userId,
+          ttlSeconds: 600,
+        });
+        return res.json({
+          mode: 'gcs_signed_url',
+          recordingId: existingRec.id,
+          storedFileId: direct.storedFileId,
+          uploadUrl: direct.uploadUrl,
+          method: 'PUT',
+          requiredHeaders: direct.requiredHeaders,
+          expiresAt: direct.expiresAt,
+          maxBytes: MAX_GCS_DIRECT_VIDEO_BYTES,
+        });
+      } catch (err) {
+        console.warn(
+          '[live-recording] Signed GCS upload URL unavailable, falling back to inline mode:',
+          err instanceof Error ? err.message : err
+        );
+        return res.json({
+          mode: 'inline_base64',
+          maxInlineBytes: 22 * 1024 * 1024,
+          reason: 'gcs_signer_unavailable',
+        });
+      }
+    }
+  );
+
   app.post(
     '/api/live/sessions/:id/recordings/stop',
     requireAuth,
@@ -1919,7 +2054,88 @@ export function registerLiveClassRoutes(app: Express): void {
             .limit(1);
 
       let savedReady = false;
-      if (existingRec && parsed.data.fileBase64) {
+      if (existingRec && parsed.data.storedFileId) {
+        // Finalize a direct browser-to-GCS V4 signed PUT upload after authoritative server verification
+        const meta = await getStoredFileMeta(parsed.data.storedFileId);
+        const ownerOk =
+          meta &&
+          (meta.uploadedBy === ctx.claims.userId || ctx.claims.roomRole === 'admin');
+        if (
+          !meta ||
+          !ownerOk ||
+          meta.category !== 'live_recording' ||
+          meta.entityType !== 'live_recording' ||
+          meta.entityId !== String(existingRec.id) ||
+          meta.storageBackend !== 'gcs' ||
+          !meta.externalBucket ||
+          !meta.externalObjectPath
+        ) {
+          return res.status(400).json({ error: 'Référence d’enregistrement GCS invalide.' });
+        }
+
+        const inspected = await inspectGcsObject({
+          bucket: meta.externalBucket,
+          objectPath: meta.externalObjectPath,
+        });
+        if (
+          !inspected.exists ||
+          inspected.sizeBytes <= 0 ||
+          inspected.sizeBytes > MAX_GCS_DIRECT_VIDEO_BYTES
+        ) {
+          await deletePrivateFile(meta.id).catch(() => undefined);
+          await db
+            .update(liveRecordings)
+            .set({ status: 'failed', updatedAt: new Date() })
+            .where(eq(liveRecordings.id, existingRec.id));
+          return res.status(400).json({
+            error: 'Fichier vidéo introuvable ou hors limite dans Google Cloud Storage.',
+          });
+        }
+        if (!verifyMagicBytesForMime(inspected.headerBytes, meta.mimeType)) {
+          await deletePrivateFile(meta.id).catch(() => undefined);
+          await db
+            .update(liveRecordings)
+            .set({ status: 'failed', updatedAt: new Date() })
+            .where(eq(liveRecordings.id, existingRec.id));
+          return res.status(400).json({
+            error: 'Signature vidéo invalide dans Google Cloud Storage (WebM / MP4 / OGG requis).',
+          });
+        }
+
+        await db
+          .update(storedFiles)
+          .set({
+            sizeBytes: inspected.sizeBytes,
+            sha256: inspected.md5Hash ? `gcs-md5:${inspected.md5Hash}` : 'gcs-verified',
+          })
+          .where(eq(storedFiles.id, meta.id));
+
+        const retentionDays = parsed.data.retentionDays || existingRec.retentionDays || 90;
+        await db
+          .update(liveRecordings)
+          .set({
+            title: parsed.data.title?.trim() || existingRec.title,
+            storageFileName: formatStoredFileRef(meta.id),
+            mimeType: meta.mimeType,
+            sizeBytes: inspected.sizeBytes,
+            durationSeconds: parsed.data.durationSeconds,
+            sha256Hash: inspected.md5Hash ? `gcs-md5:${inspected.md5Hash}` : '',
+            status: 'ready',
+            retentionDays,
+            expiresAt: new Date(Date.now() + retentionDays * 86_400_000),
+            updatedAt: new Date(),
+          })
+          .where(eq(liveRecordings.id, existingRec.id));
+        savedReady = true;
+
+        await notifyCourseLiveRecipients({
+          courseId: ctx.claims.courseId,
+          sessionId: id,
+          title: 'Enregistrement de cours publié',
+          message: `L’enregistrement « ${parsed.data.title?.trim() || existingRec.title} » est disponible dans votre espace Mes cours en direct.`,
+          excludeUserId: ctx.claims.userId,
+        });
+      } else if (existingRec && parsed.data.fileBase64) {
         const buf = decodeBase64File(parsed.data.fileBase64);
         if (!buf || buf.length > MAX_LIVE_RECORDING_BYTES) {
           await db
@@ -1927,7 +2143,7 @@ export function registerLiveClassRoutes(app: Express): void {
             .set({ status: 'failed', updatedAt: new Date() })
             .where(eq(liveRecordings.id, existingRec.id));
           return res.status(413).json({
-            error: 'Fichier d’enregistrement vide ou supérieur à 25 Mo (utilisez LiveKit Egress pour les longs cours HD).',
+            error: 'Fichier d’enregistrement vide ou supérieur à 25 Mo. Activez Google Cloud Storage (URL signée) pour les vidéos volumineuses.',
           });
         }
         const safeFmt = detectSafeRecordingFormat(buf, parsed.data.mimeType);
@@ -1939,22 +2155,29 @@ export function registerLiveClassRoutes(app: Express): void {
           return res.status(400).json({ error: 'Format vidéo invalide (WebM / MP4 / OGG requis).' });
         }
 
-        ensureLiveStorageDirs();
-        const storageFileName = `rec-s${id}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${safeFmt.ext}`;
-        const targetPath = resolveLiveRecordingPath(storageFileName);
-        if (!targetPath) return res.status(400).json({ error: 'Chemin de stockage invalide.' });
-        fs.writeFileSync(targetPath, buf);
+        const savedMeta = await savePrivateFile({
+          buffer: buf,
+          originalName: `rec-s${id}-${Date.now()}.${safeFmt.ext}`,
+          mimeType: safeFmt.mime,
+          category: 'live_recording',
+          entityType: 'live_recording',
+          entityId: existingRec.id,
+          ownerProfileId: ctx.claims.userId,
+          uploadedBy: ctx.claims.userId,
+          isPrivate: true,
+          maxBytes: MAX_LIVE_RECORDING_BYTES,
+        });
 
         const retentionDays = parsed.data.retentionDays || existingRec.retentionDays || 90;
         await db
           .update(liveRecordings)
           .set({
             title: parsed.data.title?.trim() || existingRec.title,
-            storageFileName,
+            storageFileName: formatStoredFileRef(savedMeta.id),
             mimeType: safeFmt.mime,
-            sizeBytes: buf.length,
+            sizeBytes: savedMeta.sizeBytes,
             durationSeconds: parsed.data.durationSeconds,
-            sha256Hash: crypto.createHash('sha256').update(buf).digest('hex'),
+            sha256Hash: savedMeta.sha256,
             status: 'ready',
             retentionDays,
             expiresAt: new Date(Date.now() + retentionDays * 86_400_000),
@@ -2055,6 +2278,77 @@ export function registerLiveClassRoutes(app: Express): void {
       .limit(1);
     if (!rec) return res.status(404).json({ error: 'Enregistrement introuvable.' });
 
+    // 1. Persistent private storage (GCS signed URL / streamed Range, or PostgreSQL stored_file_blobs)
+    const storedRecId = parseStoredFileRef(rec.storageFileName);
+    if (storedRecId) {
+      const meta = await getStoredFileMeta(storedRecId);
+      if (!meta) {
+        return res.status(404).json({ error: 'Fichier vidéo introuvable dans le stockage persistant.' });
+      }
+
+      if (meta.storageBackend === 'gcs') {
+        const signedGetUrl = await tryCreateGcsSignedReadUrl({
+          meta,
+          ttlSeconds: 600,
+          disposition: 'inline',
+        });
+        if (signedGetUrl) {
+          res.setHeader('Cache-Control', 'private, no-store');
+          return res.redirect(302, signedGetUrl);
+        }
+        const bucket = meta.externalBucket || (process.env.PRIVATE_STORAGE_BUCKET || '').trim();
+        const objectPath = meta.externalObjectPath || `private/${meta.storageKey}`;
+        const streamed = await openGcsObjectStream({
+          bucket,
+          objectPath,
+          rangeHeader: typeof req.headers.range === 'string' ? req.headers.range : undefined,
+        });
+        if (!streamed) {
+          return res.status(404).json({ error: 'Fichier vidéo introuvable dans Google Cloud Storage.' });
+        }
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        if (streamed.status === 416) {
+          if (streamed.contentRange) res.setHeader('Content-Range', streamed.contentRange);
+          return res.status(416).end();
+        }
+        res.status(streamed.status);
+        res.setHeader('Content-Type', rec.mimeType || streamed.contentType || 'video/webm');
+        if (streamed.contentRange) res.setHeader('Content-Range', streamed.contentRange);
+        if (streamed.contentLength) res.setHeader('Content-Length', streamed.contentLength);
+        streamed.stream.pipe(res);
+        return undefined;
+      }
+
+      const persistent = await readPrivateFile(storedRecId);
+      if (!persistent) {
+        return res.status(404).json({ error: 'Fichier vidéo introuvable.' });
+      }
+      const total = persistent.buffer.length;
+      const range = req.headers.range;
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (range) {
+        const match = /bytes=(\d*)-(\d*)/.exec(range);
+        const start = match && match[1] ? Number(match[1]) : 0;
+        const end = match && match[2] ? Math.min(Number(match[2]), total - 1) : total - 1;
+        if (start >= total || start > end) {
+          return res.status(416).end();
+        }
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+        res.setHeader('Content-Length', String(end - start + 1));
+        res.setHeader('Content-Type', rec.mimeType || persistent.meta.mimeType || 'video/webm');
+        return res.send(persistent.buffer.subarray(start, end + 1));
+      }
+      res.setHeader('Content-Length', String(total));
+      res.setHeader('Content-Type', rec.mimeType || persistent.meta.mimeType || 'video/webm');
+      return res.send(persistent.buffer);
+    }
+
+    // 2. Legacy local disk fallback (read-only compatibility for older dev records)
     const filePath = resolveLiveRecordingPath(rec.storageFileName);
     if (!filePath || !fs.existsSync(filePath)) {
       return res.status(404).json({ error: 'Fichier vidéo introuvable.' });
@@ -2099,9 +2393,14 @@ export function registerLiveClassRoutes(app: Express): void {
     }
 
     if (rec.storageFileName) {
-      const filePath = resolveLiveRecordingPath(rec.storageFileName);
-      if (filePath && fs.existsSync(filePath)) {
-        fs.unlinkSync(filePath);
+      const storedRecId = parseStoredFileRef(rec.storageFileName);
+      if (storedRecId) {
+        await deletePrivateFile(storedRecId);
+      } else {
+        const filePath = resolveLiveRecordingPath(rec.storageFileName);
+        if (filePath && fs.existsSync(filePath)) {
+          fs.unlinkSync(filePath);
+        }
       }
     }
     await db

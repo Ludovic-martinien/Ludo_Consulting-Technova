@@ -1,18 +1,46 @@
+# Dependencies & build output
 node_modules
 dist
+server.js
+
+# Version control & IDE/sandbox metadata
 .git
 .gitignore
 .aistudio
+
+# Environment secrets (NEVER bake secrets into Docker images)
 .env
 .env.*
 !.env.example
+
+# Logs & lockfiles not used by npm stage
 *.log
 npm-debug.log*
 bun.lock
+
+# Documentation, deployment manifests, Vercel functions & helper scripts
 README.md
+DEPLOYMENT_CLOUD_RUN.md
+cloudrun-service.yaml
 vercel.json
+api
+docs
+scripts
 supabase
 drizzle/rollback_*.sql
+
+# Local database backups & ephemeral dev upload directories
 private_storage/backups
 private_storage/backups/**
-src/assets/images/*.png
+private_storage/live_docs/**
+private_storage/live_recordings/**
+private_storage/payment_proofs/**
+
+# Frontend-only binary media assets (~12.4 MiB served by Vercel CDN, unused by API_ONLY_MODE)
+src/assets/images/**
+public/assets/**
+public/splash/**
+public/*.png
+public/*.ico
+public/*.svg
+public/offline.html

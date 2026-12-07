@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express, { type Express, type Request, type Response } from 'express';
@@ -34,6 +33,7 @@ import {
 import { dispatchAiEvent } from '../lib/aiManager/engine.ts';
 import { hasPermission } from '../lib/rbac.ts';
 import {
+  deletePrivateFile,
   readPrivateFile,
   savePrivateFile,
 } from '../lib/storage/privateFileStore.ts';
@@ -50,13 +50,6 @@ export const EXPIRY_HOURS_BY_METHOD = {
 const MAX_PROOF_BYTES = 5 * 1024 * 1024; // 5 Mo max
 const PROOFS_DIR = path.resolve(PRIVATE_STORAGE_DIR, 'payment_proofs');
 const SAFE_PROOF_FILENAME_RE = /^proof-\d+-[0-9a-f-]{36}\.(png|jpg|webp|pdf)$/i;
-
-const MIME_TO_EXT: Record<string, string> = {
-  'image/png': 'png',
-  'image/jpeg': 'jpg',
-  'image/webp': 'webp',
-  'application/pdf': 'pdf',
-};
 
 const EXT_TO_MIME: Record<string, string> = {
   png: 'image/png',
@@ -112,34 +105,6 @@ export async function resolveBeneficiaryForCheckout(
   return resolveDefaultBeneficiary(paymentMethod);
 }
 
-function matchesMagicBytes(buf: Buffer, mimeType: string): boolean {
-  if (buf.length < 12) return false;
-  switch (mimeType) {
-    case 'image/png':
-      return (
-        buf[0] === 0x89 &&
-        buf[1] === 0x50 &&
-        buf[2] === 0x4e &&
-        buf[3] === 0x47 &&
-        buf[4] === 0x0d &&
-        buf[5] === 0x0a &&
-        buf[6] === 0x1a &&
-        buf[7] === 0x0a
-      );
-    case 'image/jpeg':
-      return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
-    case 'image/webp':
-      return (
-        buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
-        buf.subarray(8, 12).toString('ascii') === 'WEBP'
-      );
-    case 'application/pdf':
-      return buf.subarray(0, 5).toString('ascii') === '%PDF-';
-    default:
-      return false;
-  }
-}
-
 function sanitizeOriginalFileName(raw: string): string {
   const base = path.basename(raw || 'justificatif');
   return base
@@ -147,61 +112,6 @@ function sanitizeOriginalFileName(raw: string): string {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 140) || 'justificatif';
-}
-
-function saveValidatedProofFile(
-  paymentId: number,
-  input: { fileName: string; mimeType: string; dataBase64: string }
-): {
-  storageRef: string;
-  proofHash: string;
-  originalName: string;
-  mimeType: string;
-  sizeBytes: number;
-} {
-  const ext = MIME_TO_EXT[input.mimeType];
-  if (!ext) {
-    throw new Error('Format de justificatif non autorisé (PNG, JPEG, WEBP ou PDF uniquement).');
-  }
-
-  const stripped = input.dataBase64.includes(',')
-    ? input.dataBase64.slice(input.dataBase64.indexOf(',') + 1)
-    : input.dataBase64;
-  const cleaned = stripped.replace(/\s+/g, '');
-  if (!/^[A-Za-z0-9+/=]+$/.test(cleaned)) {
-    throw new Error('Contenu de fichier justificatif invalide.');
-  }
-
-  const buf = Buffer.from(cleaned, 'base64');
-  if (buf.length === 0) {
-    throw new Error('Le fichier justificatif est vide.');
-  }
-  if (buf.length > MAX_PROOF_BYTES) {
-    throw new Error('Le justificatif dépasse la taille maximale autorisée (5 Mo).');
-  }
-  if (!matchesMagicBytes(buf, input.mimeType)) {
-    throw new Error(
-      'Le contenu du fichier ne correspond pas au format déclaré. Envoyez un vrai fichier PNG, JPG, WEBP ou PDF.'
-    );
-  }
-
-  fs.mkdirSync(PROOFS_DIR, { recursive: true });
-  const storedName = `proof-${paymentId}-${crypto.randomUUID()}.${ext}`;
-  const resolved = path.resolve(PROOFS_DIR, storedName);
-  if (!resolved.startsWith(PROOFS_DIR + path.sep)) {
-    throw new Error('Chemin de stockage invalide.');
-  }
-
-  fs.writeFileSync(resolved, buf, { mode: 0o600 });
-  const proofHash = crypto.createHash('sha256').update(buf).digest('hex');
-
-  return {
-    storageRef: `payment_proofs/${storedName}`,
-    proofHash,
-    originalName: sanitizeOriginalFileName(input.fileName),
-    mimeType: input.mimeType,
-    sizeBytes: buf.length,
-  };
 }
 
 function resolveStoredProofPath(storageRef: string | null | undefined): {
@@ -1067,6 +977,7 @@ export function registerCheckoutPaymentRoutes(app: Express): void {
               ownerCustomerId: payment.customerId ?? null,
               uploadedBy: req.profile!.id,
               isPrivate: true,
+              maxBytes: MAX_PROOF_BYTES,
             });
             uploadedProof = {
               proofFileId: savedMeta.id,
@@ -1128,6 +1039,7 @@ export function registerCheckoutPaymentRoutes(app: Express): void {
 
         const now = new Date();
         const previousProofRef = payment.proofFileUrl;
+        const previousProofFileId = payment.proofFileId;
 
         const updated = await db.transaction(async (tx) => {
           const [p] = await tx
@@ -1194,7 +1106,10 @@ export function registerCheckoutPaymentRoutes(app: Express): void {
           return p;
         });
 
-        // Remove superseded proof file quietly if replaced
+        // Remove superseded proof file quietly if replaced (both persistent store and legacy disk)
+        if (uploadedProof && previousProofFileId && previousProofFileId !== uploadedProof.proofFileId) {
+          await deletePrivateFile(previousProofFileId).catch(() => undefined);
+        }
         if (uploadedProof && previousProofRef && previousProofRef !== uploadedProof.storageRef) {
           const oldResolved = resolveStoredProofPath(previousProofRef);
           if (oldResolved && fs.existsSync(oldResolved.filePath)) {
