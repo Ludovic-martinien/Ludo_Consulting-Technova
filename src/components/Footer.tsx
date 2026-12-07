@@ -17,15 +17,20 @@ import {
   ShoppingBag,
   Store,
   Radio,
+  Video,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { buildWhatsAppUrl, sanitizeHref } from '../lib/format';
 import { pickLang } from '../lib/i18n';
+import {
+  normalizeBrandDisplay,
+  OFFICIAL_EMAIL,
+  OFFICIAL_PHONE,
+  OFFICIAL_SITE_URL,
+} from '../lib/siteConfig';
 import { BrandMark } from './BrandMark';
 
-const OFFICIAL_PHONE = '+241 06 65 42 35';
-const OFFICIAL_EMAIL = 'ludo.consulting3@gmail.com';
-const OFFICIAL_WEBSITE = 'https://3000-imzgjec075l2qdfkr32uc.e2b.app/';
+const OFFICIAL_WEBSITE = OFFICIAL_SITE_URL;
 const WHATSAPP_CHANNEL_URL = 'https://whatsapp.com/channel/0029Vb89zwc84OmE3NfiNV28';
 const WHATSAPP_CATALOG_URL = 'https://wa.me/c/24106654235';
 const WHATSAPP_DEFAULT_NUMBER = '24106654235';
@@ -110,7 +115,7 @@ export function Footer() {
   const prefersReducedMotion = useReducedMotion();
   const [copiedKey, setCopiedKey] = useState<'phone' | 'email' | 'website' | null>(null);
 
-  const brandName = settings?.brandName?.trim() || 'LUDO_CONSULTING - TECHOVA';
+  const brandName = normalizeBrandDisplay(settings?.brandName);
   const slogan = pickLang(lang, settings?.sloganFr, settings?.sloganEn) || 'Innover - Développer - Réussir';
   const contactPhone = settings?.contactPhone?.trim() || OFFICIAL_PHONE;
   const contactEmail = settings?.contactEmail?.trim() || OFFICIAL_EMAIL;
@@ -122,8 +127,8 @@ export function Footer() {
     buildWhatsAppUrl(
       settings?.whatsappNumber?.trim() || WHATSAPP_DEFAULT_NUMBER,
       lang === 'fr'
-        ? 'Bonjour LUDO_CONSULTING - TECHOVA, je souhaite obtenir des informations.'
-        : 'Hello LUDO_CONSULTING - TECHOVA, I would like more information.'
+        ? 'Bonjour LUDO_CONSULTING-TECHNOVA, je souhaite obtenir des informations.'
+        : 'Hello LUDO_CONSULTING-TECHNOVA, I would like more information.'
     ) || `https://wa.me/${WHATSAPP_DEFAULT_NUMBER}`;
 
   const copyContact = async (key: 'phone' | 'email' | 'website', value: string, label: string) => {
@@ -173,12 +178,23 @@ export function Footer() {
           ? 'Vente de produits numériques et services digitaux.'
           : 'Digital products and online business services.',
     },
+    {
+      name: 'LUDO LIVE CLASS',
+      href: '/live',
+      icon: Video,
+      iconTone: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30 group-hover:bg-emerald-500 group-hover:text-white',
+      desc:
+        lang === 'fr'
+          ? 'Classes virtuelles en direct, ateliers interactifs et replays sécurisés.'
+          : 'Live virtual classrooms, interactive workshops, and protected replays.',
+    },
   ];
 
   const usefulLinks = [
     { label: lang === 'fr' ? 'Accueil' : 'Home', href: '/' },
     { label: lang === 'fr' ? 'À propos' : 'About', href: '/a-propos' },
     { label: lang === 'fr' ? 'Nos formations' : 'Our courses', href: '/academy' },
+    { label: 'LUDO LIVE CLASS', href: '/live' },
     { label: lang === 'fr' ? 'Nos services' : 'Our services', href: '/solutions' },
     { label: lang === 'fr' ? 'Boutique' : 'Shop', href: '/market' },
     { label: lang === 'fr' ? 'Contact' : 'Contact', href: '/contact' },

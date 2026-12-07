@@ -49,11 +49,11 @@ export function BrandMark({
         }
       }}
       className="inline-flex items-center gap-2.5 whitespace-nowrap shrink-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded-sm"
-      title="LUDO_CONSULTING - TECHOVA"
+      title="LUDO_CONSULTING-TECHNOVA"
     >
       <img
         src={activeSrc}
-        alt="Logo officiel LUDO_CONSULTING - TECHOVA"
+        alt="Logo officiel LUDO_CONSULTING-TECHNOVA"
         referrerPolicy="no-referrer"
         onError={() => {
           if (customLogo && !imgError) setImgError(true);
@@ -79,7 +79,7 @@ export function BrandMark({
         </span>
         {showTechova && (
           <span className="mt-1 text-[10px] font-mono font-semibold uppercase tracking-[0.22em] text-[#C5A059]">
-            TECHOVA
+            TECHNOVA
           </span>
         )}
       </span>

@@ -1,7 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Lock, Search, ShoppingBag } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { MediaFrame } from '../components/MediaFrame';
+import {
+  CatalogErrorBanner,
+  classifyCatalogNetworkError,
+  classifyCatalogResponseError,
+} from '../components/CatalogErrorBanner';
 import { formatXaf } from '../lib/format';
 import { resolveApiUrl } from '../lib/apiUrl';
 import { pickLang, PRODUCT_CATEGORIES } from '../lib/i18n';
@@ -11,29 +16,63 @@ export function MarketPage() {
   const { navigate, lang, t, addToCart, setCartOpen, cartCount } = useApp();
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
+  const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<string>('all');
+  const mountedRef = useRef(true);
+  const langRef = useRef(lang);
+  langRef.current = lang;
+
+  const loadProducts = useCallback(async (isRetry = false) => {
+    if (isRetry) {
+      setRetrying(true);
+    } else {
+      setLoading(true);
+    }
+    try {
+      const res = await fetch(resolveApiUrl('/api/public/products'));
+      if (!res.ok) {
+        const message = await classifyCatalogResponseError(
+          res,
+          langRef.current,
+          'Impossible de charger la boutique numérique.',
+          'Unable to load the digital store.',
+        );
+        if (mountedRef.current) setError(message);
+        return;
+      }
+      const data = (await res.json()) as Product[];
+      if (mountedRef.current) {
+        setProducts(data);
+        setError(null);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(
+          classifyCatalogNetworkError(
+            err,
+            langRef.current,
+            'Impossible de charger la boutique numérique.',
+            'Unable to load the digital store.',
+          ),
+        );
+      }
+    } finally {
+      if (mountedRef.current) {
+        setLoading(false);
+        setRetrying(false);
+      }
+    }
+  }, []);
 
   useEffect(() => {
-    let active = true;
-    const load = async () => {
-      try {
-        const res = await fetch(resolveApiUrl('/api/public/products'));
-        if (!res.ok) throw new Error('Impossible de charger la boutique numérique.');
-        const data = (await res.json()) as Product[];
-        if (active) setProducts(data);
-      } catch (err) {
-        if (active) setError(err instanceof Error ? err.message : 'Erreur réseau.');
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
-    void load();
+    mountedRef.current = true;
+    void loadProducts(false);
     return () => {
-      active = false;
+      mountedRef.current = false;
     };
-  }, []);
+  }, [loadProducts]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -143,33 +182,41 @@ export function MarketPage() {
         </div>
 
         {error && (
-          <div className="p-4 bg-white border border-red-200 rounded-lg text-sm text-red-700">{error}</div>
+          <CatalogErrorBanner
+            message={error}
+            lang={lang}
+            retrying={retrying}
+            hasExistingData={products.length > 0}
+            onRetry={() => void loadProducts(true)}
+          />
         )}
 
-        {loading ? (
+        {loading && products.length === 0 ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
             {[1, 2, 3, 4, 5, 6].map((i) => (
               <div key={i} className="h-96 bg-slate-200/70 rounded-xl animate-pulse" />
             ))}
           </div>
         ) : filtered.length === 0 ? (
-          <div className="bg-white border border-slate-200 rounded-xl p-12 text-center space-y-3">
-            <p className="text-sm text-slate-600">
-              {lang === 'fr'
-                ? 'Aucun produit publié dans cette catégorie pour le moment. Vous pouvez en ajouter depuis le tableau de bord administrateur.'
-                : 'No published products match this filter yet. Add new products from the Admin Dashboard.'}
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setCategory('all');
-                setSearch('');
-              }}
-              className="text-sm font-semibold text-[#2563EB] hover:underline cursor-pointer"
-            >
-              {lang === 'fr' ? 'Réinitialiser les filtres' : 'Reset filters'}
-            </button>
-          </div>
+          error && products.length === 0 ? null : (
+            <div className="bg-white border border-slate-200 rounded-xl p-12 text-center space-y-3">
+              <p className="text-sm text-slate-600">
+                {lang === 'fr'
+                  ? 'Aucun produit publié dans cette catégorie pour le moment. Vous pouvez en ajouter depuis le tableau de bord administrateur.'
+                  : 'No published products match this filter yet. Add new products from the Admin Dashboard.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setCategory('all');
+                  setSearch('');
+                }}
+                className="text-sm font-semibold text-[#2563EB] hover:underline cursor-pointer"
+              >
+                {lang === 'fr' ? 'Réinitialiser les filtres' : 'Reset filters'}
+              </button>
+            </div>
+          )
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
             {filtered.map((product) => (

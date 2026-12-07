@@ -371,7 +371,7 @@ export function PaymentMethodWorkspace({
 
   const whatsappUrl = buildWhatsAppUrl(
     notices?.whatsappNumber || '24106654235',
-    `Bonjour LUDO_CONSULTING - TECHOVA, je souhaite coordonner le règlement ${
+    `Bonjour LUDO_CONSULTING-TECHNOVA, je souhaite coordonner le règlement ${
       documentNumber ? `(${documentNumber}` : '('
     }${transactionReference ? ` · réf. ${transactionReference}` : ''}) d’un montant de ${formatXaf(amount, 'fr')}.`
   );

@@ -95,8 +95,8 @@ import type {
   SiteSettings,
   Testimonial,
 } from '../types/platform';
+import { OFFICIAL_BRAND_NAME, OFFICIAL_SITE_URL } from '../lib/siteConfig';
 
-const OFFICIAL_SITE_URL = 'https://3000-imzgjec075l2qdfkr32uc.e2b.app/';
 const WHATSAPP_CHANNEL_URL = 'https://whatsapp.com/channel/0029Vb89zwc84OmE3NfiNV28';
 
 interface GlobalSearchResult {
@@ -3626,7 +3626,7 @@ export function AdminDashboardPage() {
         <footer className="bg-[#0B1537] border-t border-white/10 text-slate-300 px-4 sm:px-6 py-3.5 text-[11.5px]">
           <div className="max-w-[1600px] mx-auto flex flex-col xl:flex-row items-center justify-between gap-3">
             <div className="text-center xl:text-left leading-snug shrink-0">
-              <span className="font-semibold text-white">© 2026 LUDO_CONSULTING - TECHOVA.</span>{' '}
+              <span className="font-semibold text-white">© 2026 {OFFICIAL_BRAND_NAME}.</span>{' '}
               <span className="text-slate-400">Tous droits réservés.</span>
             </div>
 

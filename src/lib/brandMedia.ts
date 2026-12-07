@@ -1,5 +1,5 @@
 /**
- * Official visual asset URLs for LUDO_CONSULTING - TECHOVA.
+ * Official visual asset URLs for LUDO_CONSULTING-TECHNOVA.
  * Stored as root-relative strings (copied into dist/src/assets during Vite build)
  * so this module never triggers raw binary imports under server/tsx runtimes.
  */

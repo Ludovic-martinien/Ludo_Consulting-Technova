@@ -7,6 +7,11 @@ import {
   paymentStatusMeta,
 } from '../../lib/format';
 import { pickLang } from '../../lib/i18n';
+import {
+  normalizeBrandDisplay,
+  OFFICIAL_EMAIL,
+  OFFICIAL_PHONE,
+} from '../../lib/siteConfig';
 import type { Lang, PaymentTrackingResponse, SiteSettings } from '../../types/platform';
 
 interface OrderReceiptViewProps {
@@ -31,9 +36,9 @@ export function buildDownloadableReceiptHtml(
 ): string {
   const { payment, customer, documentNumber, order, enrollment, beneficiary } = tracking;
   const isPaid = payment.paymentStatus === 'paid';
-  const brand = settings?.brandName || 'LUDO_CONSULTING - TECHOVA';
-  const contactEmail = settings?.contactEmail || 'ludo.consulting3@gmail.com';
-  const contactPhone = settings?.contactPhone || '+241 06 65 42 35';
+  const brand = normalizeBrandDisplay(settings?.brandName);
+  const contactEmail = settings?.contactEmail || OFFICIAL_EMAIL;
+  const contactPhone = settings?.contactPhone || OFFICIAL_PHONE;
   const address = settings?.address || 'Libreville, Gabon';
   const baseAmt = payment.baseAmount ?? Math.max(0, payment.amount - (payment.serviceFeeAmount || 0));
   const feeAmt = payment.serviceFeeAmount ?? 0;
@@ -154,7 +159,7 @@ export function buildDownloadableReceiptHtml(
     <div class="foot">
       ${escapeHtml(
         isPaid
-          ? 'Ce document confirme que le paiement a été vérifié et validé par l’administration LUDO_CONSULTING - TECHOVA.'
+          ? 'Ce document confirme que le paiement a été vérifié et validé par l’administration LUDO_CONSULTING-TECHNOVA.'
           : 'Document provisoire : ce récapitulatif ne vaut pas preuve d’encaissement tant que le statut n’est pas confirmé côté serveur.'
       )}
     </div>
@@ -166,7 +171,7 @@ export function buildDownloadableReceiptHtml(
 export function OrderReceiptView({ tracking, settings, lang }: OrderReceiptViewProps) {
   const { payment, customer, documentNumber, order, enrollment, beneficiary } = tracking;
   const isPaid = payment.paymentStatus === 'paid';
-  const brand = settings?.brandName || 'LUDO_CONSULTING - TECHOVA';
+  const brand = normalizeBrandDisplay(settings?.brandName);
   const baseAmt = payment.baseAmount ?? Math.max(0, payment.amount - (payment.serviceFeeAmount || 0));
   const feeAmt = payment.serviceFeeAmount ?? 0;
   const feePct = ((payment.feeRateBps || 0) / 100).toFixed(1);
@@ -411,8 +416,8 @@ export function OrderReceiptView({ tracking, settings, lang }: OrderReceiptViewP
         <p className="text-[11px] text-slate-500 leading-relaxed bg-[#F8FAFC] border border-slate-200 rounded-lg px-3.5 py-2.5">
           {isPaid
             ? lang === 'fr'
-              ? 'Paiement vérifié et confirmé par la direction financière LUDO_CONSULTING - TECHOVA. Conservez ce reçu pour vos archives.'
-              : 'Payment verified and confirmed by LUDO_CONSULTING - TECHOVA finance administration.'
+              ? 'Paiement vérifié et confirmé par la direction financière LUDO_CONSULTING-TECHNOVA. Conservez ce reçu pour vos archives.'
+              : 'Payment verified and confirmed by LUDO_CONSULTING-TECHNOVA finance administration.'
             : lang === 'fr'
               ? 'Attention : ce document est un récapitulatif provisoire et ne vaut pas preuve d’encaissement tant que le statut n’est pas « Paiement confirmé ».'
               : 'Notice: this is a provisional summary and does not constitute proof of payment until confirmed by administration.'}

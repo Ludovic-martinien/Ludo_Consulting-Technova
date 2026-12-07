@@ -86,7 +86,7 @@ export function AuthPage() {
       <div className="max-w-md mx-auto bg-white border border-slate-200 rounded-2xl p-8 sm:p-10 space-y-6">
         <div className="space-y-2">
           <p className="text-xs font-medium text-[#A9833C] tracking-wide">
-            Ludo_Consulting_Technolova
+            LUDO_CONSULTING-TECHNOVA
           </p>
           <h1 className="text-2xl font-bold text-[#0B132B]">
             {isFr ? 'Connexion & inscription' : 'Sign in or create account'}

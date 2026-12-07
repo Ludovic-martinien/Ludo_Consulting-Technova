@@ -1,7 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowRight, Calendar, Check, MessageCircle, ShoppingBag } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { MediaFrame } from '../components/MediaFrame';
+import {
+  CatalogErrorBanner,
+  classifyCatalogNetworkError,
+  classifyCatalogResponseError,
+} from '../components/CatalogErrorBanner';
 import { BRAND_MEDIA } from '../lib/brandMedia';
 import { buildWhatsAppUrl, formatDate, formatXaf } from '../lib/format';
 import { resolveApiUrl } from '../lib/apiUrl';
@@ -24,32 +29,61 @@ export function HomePage() {
   const { navigate, lang, t, settings: ctxSettings, addToCart, setCartOpen } = useApp();
   const [data, setData] = useState<HomePayload | null>(null);
   const [loading, setLoading] = useState(true);
+  const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const langRef = useRef(lang);
+  langRef.current = lang;
+
+  const loadHome = useCallback(async (isRetry = false) => {
+    if (isRetry) {
+      setRetrying(true);
+    } else {
+      setLoading(true);
+    }
+    try {
+      const res = await fetch(resolveApiUrl('/api/public/home'));
+      if (!res.ok) {
+        const message = await classifyCatalogResponseError(
+          res,
+          langRef.current,
+          'Erreur lors du chargement des contenus de la page d’accueil.',
+          'Unable to load homepage content.',
+        );
+        if (mountedRef.current) setError(message);
+        return;
+      }
+      const json = (await res.json()) as HomePayload;
+      if (mountedRef.current) {
+        setData(json);
+        setError(null);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(
+          classifyCatalogNetworkError(
+            err,
+            langRef.current,
+            'Service momentanément indisponible.',
+            'Service temporarily unavailable.',
+          ),
+        );
+      }
+    } finally {
+      if (mountedRef.current) {
+        setLoading(false);
+        setRetrying(false);
+      }
+    }
+  }, []);
 
   useEffect(() => {
-    let active = true;
-    const load = async () => {
-      try {
-        const res = await fetch(resolveApiUrl('/api/public/home'));
-        if (!res.ok) throw new Error('Erreur lors du chargement des contenus.');
-        const json = (await res.json()) as HomePayload;
-        if (active) {
-          setData(json);
-          setError(null);
-        }
-      } catch (err) {
-        if (active) {
-          setError(err instanceof Error ? err.message : 'Service momentanément indisponible.');
-        }
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
-    void load();
+    mountedRef.current = true;
+    void loadHome(false);
     return () => {
-      active = false;
+      mountedRef.current = false;
     };
-  }, []);
+  }, [loadHome]);
 
   const settings = data?.settings || ctxSettings;
   const heroTitle = pickLang(lang, settings?.heroTitleFr, settings?.heroTitleEn);
@@ -58,8 +92,8 @@ export function HomePage() {
   const waUrl = buildWhatsAppUrl(
     settings?.whatsappNumber,
     lang === 'fr'
-      ? 'Bonjour Ludo_Consulting_Technolova, je souhaite échanger sur vos formations ou services.'
-      : 'Hello Ludo_Consulting_Technolova, I would like to discuss your courses or services.'
+      ? 'Bonjour LUDO_CONSULTING-TECHNOVA, je souhaite échanger sur vos formations ou services.'
+      : 'Hello LUDO_CONSULTING-TECHNOVA, I would like to discuss your courses or services.'
   );
 
   const featured = data?.featuredCourse;
@@ -110,8 +144,8 @@ export function HomePage() {
 
               <p className="mt-10 pt-6 border-t border-white/10 text-xs text-slate-400">
                 {lang === 'fr'
-                  ? 'Ludo_Consulting_Technolova · Paiement manuel sécurisé (Airtel Money, Moov Money, virement) · Devise : FCFA (XAF)'
-                  : 'Ludo_Consulting_Technolova · Verified manual payments (Airtel Money, Moov Money, transfer) · Currency: FCFA (XAF)'}
+                  ? 'LUDO_CONSULTING-TECHNOVA · Paiement manuel sécurisé (Airtel Money, Moov Money, virement) · Devise : FCFA (XAF)'
+                  : 'LUDO_CONSULTING-TECHNOVA · Verified manual payments (Airtel Money, Moov Money, transfer) · Currency: FCFA (XAF)'}
               </p>
             </div>
 
@@ -120,7 +154,7 @@ export function HomePage() {
                 <MediaFrame
                   src={BRAND_MEDIA.techEngineers}
                   alt="Jeunes ingénieurs logiciels et consultants IA gabonais dans les bureaux modernes de LUDO_CONSULTING à Libreville"
-                  fallbackLabel="Ludo_Consulting_Technolova — Studio Numérique"
+                  fallbackLabel="LUDO_CONSULTING-TECHNOVA — Studio Numérique"
                   aspectClass="aspect-[16/9] lg:aspect-auto lg:h-full"
                   imgClassName="object-[center_18%]"
                 />
@@ -164,9 +198,13 @@ export function HomePage() {
 
       {error && (
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8">
-          <div className="p-4 bg-white border border-red-200 rounded-lg text-sm text-red-700">
-            {error}
-          </div>
+          <CatalogErrorBanner
+            message={error}
+            lang={lang}
+            retrying={retrying}
+            hasExistingData={Boolean(data)}
+            onRetry={() => void loadHome(true)}
+          />
         </div>
       )}
 
@@ -570,11 +608,11 @@ export function HomePage() {
               alt={
                 BRAND_MEDIA.founderPortrait
                   ? lang === 'fr'
-                    ? 'Portrait officiel du fondateur de LUDO_CONSULTING - TECHOVA'
-                    : 'Official portrait of the founder of LUDO_CONSULTING - TECHOVA'
+                    ? 'Portrait officiel du fondateur de LUDO_CONSULTING-TECHNOVA'
+                    : 'Official portrait of the founder of LUDO_CONSULTING-TECHNOVA'
                   : lang === 'fr'
-                    ? 'Équipe et mentorat technique LUDO_CONSULTING - TECHOVA à Libreville'
-                    : 'LUDO_CONSULTING - TECHOVA technical mentoring team in Libreville'
+                    ? 'Équipe et mentorat technique LUDO_CONSULTING-TECHNOVA à Libreville'
+                    : 'LUDO_CONSULTING-TECHNOVA technical mentoring team in Libreville'
               }
               aspectClass="aspect-[4/3] lg:aspect-[3/4] lg:h-full"
               imgClassName={BRAND_MEDIA.founderPortrait ? 'object-top' : 'object-[center_20%]'}
@@ -583,8 +621,8 @@ export function HomePage() {
           <div className="lg:col-span-8 p-8 sm:p-10 lg:p-12 space-y-5">
             <p className="text-xs font-medium text-[#A9833C] tracking-wide">
               {lang === 'fr'
-                ? 'Le fondateur · LUDO_CONSULTING - TECHOVA'
-                : 'The founder · LUDO_CONSULTING - TECHOVA'}
+                ? 'Le fondateur · LUDO_CONSULTING-TECHNOVA'
+                : 'The founder · LUDO_CONSULTING-TECHNOVA'}
             </p>
             <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0B132B] text-balance">
               {lang === 'fr'

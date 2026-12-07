@@ -180,8 +180,8 @@ export function FaqPage() {
             </h2>
             <p className="text-sm text-slate-300 leading-relaxed">
               {lang === 'fr'
-                ? 'Contactez directement l’équipe LUDO_CONSULTING - TECHOVA pour un accompagnement personnalisé sur une inscription, un paiement ou un projet.'
-                : 'Reach out directly to the LUDO_CONSULTING - TECHOVA team for help with an enrollment, payment, or custom project.'}
+                ? 'Contactez directement l’équipe LUDO_CONSULTING-TECHNOVA pour un accompagnement personnalisé sur une inscription, un paiement ou un projet.'
+                : 'Reach out directly to the LUDO_CONSULTING-TECHNOVA team for help with an enrollment, payment, or custom project.'}
             </p>
           </div>
           <div className="lg:col-span-5 flex flex-col sm:flex-row lg:flex-col gap-2.5">

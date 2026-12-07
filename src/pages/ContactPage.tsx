@@ -25,8 +25,8 @@ export function ContactPage() {
   const waUrl = buildWhatsAppUrl(
     settings?.whatsappNumber,
     lang === 'fr'
-      ? 'Bonjour Ludo_Consulting_Technolova, je vous contacte depuis la plateforme web.'
-      : 'Hello Ludo_Consulting_Technolova, reaching out from your website.'
+      ? 'Bonjour LUDO_CONSULTING-TECHNOVA, je vous contacte depuis la plateforme web.'
+      : 'Hello LUDO_CONSULTING-TECHNOVA, reaching out from your website.'
   );
 
   const socials = [
@@ -65,7 +65,7 @@ export function ContactPage() {
       <section className="bg-[#0B132B] text-white border-b border-white/10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 lg:py-18">
           <p className="text-xs font-medium text-[#C5A059] tracking-wide mb-3">
-            Ludo_Consulting_Technolova · {settings?.cityCountry || 'Libreville, Gabon'}
+            LUDO_CONSULTING-TECHNOVA · {settings?.cityCountry || 'Libreville, Gabon'}
           </p>
           <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight">
             {lang === 'fr' ? 'Contactez notre équipe' : 'Contact our team'}

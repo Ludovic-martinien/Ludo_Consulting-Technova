@@ -84,7 +84,7 @@ export function downloadTransactionReceipt(tx: {
   <div class="sheet">
     <div class="head">
       <div>
-        <h1>LUDO_CONSULTING - TECHOVA</h1>
+        <h1>LUDO_CONSULTING-TECHNOVA</h1>
         <p>Innover - Développer - Réussir · Libreville, Gabon</p>
         <p>Tél. +241 06 65 42 35 · ludo.consulting3@gmail.com</p>
       </div>
@@ -111,7 +111,7 @@ export function downloadTransactionReceipt(tx: {
       ${tx.adminNote ? `<p style="margin-top:18px;font-size:12px;color:#334155"><strong>Note administrative :</strong> ${escapeHtml(tx.adminNote)}</p>` : ''}
     </div>
     <div class="foot">
-      Document généré depuis le back-office sécurisé LUDO_CONSULTING - TECHOVA. La confirmation d'encaissement fait foi uniquement après vérification officielle par l'administration.
+      Document généré depuis le back-office sécurisé LUDO_CONSULTING-TECHNOVA. La confirmation d'encaissement fait foi uniquement après vérification officielle par l'administration.
     </div>
   </div>
 </body>

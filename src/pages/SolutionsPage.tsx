@@ -1,7 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDownRight, Check, CheckCircle2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { MediaFrame } from '../components/MediaFrame';
+import {
+  CatalogErrorBanner,
+  classifyCatalogNetworkError,
+  classifyCatalogResponseError,
+} from '../components/CatalogErrorBanner';
 import { BRAND_MEDIA } from '../lib/brandMedia';
 import { resolveApiUrl } from '../lib/apiUrl';
 import { pickLang, SERVICE_CATEGORIES } from '../lib/i18n';
@@ -11,8 +16,13 @@ export function SolutionsPage() {
   const { lang, t, profile, apiFetch, showToast } = useApp();
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [retrying, setRetrying] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const formRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  const langRef = useRef(lang);
+  langRef.current = lang;
 
   const initialServiceParam =
     typeof window !== 'undefined'
@@ -39,28 +49,56 @@ export function SolutionsPage() {
     }
   }, [profile]);
 
-  useEffect(() => {
-    let active = true;
-    const load = async () => {
-      try {
-        const res = await fetch(resolveApiUrl('/api/public/services'));
-        if (!res.ok) throw new Error('Erreur de chargement des services.');
-        const data = (await res.json()) as ServiceItem[];
-        if (active) {
-          setServices(data);
-          if (data[0]) setExpandedId(data[0].id);
-        }
-      } catch (err) {
-        console.error(err);
-      } finally {
-        if (active) setLoading(false);
+  const loadServices = useCallback(async (isRetry = false) => {
+    if (isRetry) {
+      setRetrying(true);
+    } else {
+      setLoading(true);
+    }
+    try {
+      const res = await fetch(resolveApiUrl('/api/public/services'));
+      if (!res.ok) {
+        const message = await classifyCatalogResponseError(
+          res,
+          langRef.current,
+          'Impossible de charger le catalogue des services numériques.',
+          'Unable to load the digital services catalog.',
+        );
+        if (mountedRef.current) setError(message);
+        return;
       }
-    };
-    void load();
-    return () => {
-      active = false;
-    };
+      const data = (await res.json()) as ServiceItem[];
+      if (mountedRef.current) {
+        setServices(data);
+        setError(null);
+        setExpandedId((prev) => prev ?? data[0]?.id ?? null);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(
+          classifyCatalogNetworkError(
+            err,
+            langRef.current,
+            'Impossible de charger le catalogue des services numériques.',
+            'Unable to load the digital services catalog.',
+          ),
+        );
+      }
+    } finally {
+      if (mountedRef.current) {
+        setLoading(false);
+        setRetrying(false);
+      }
+    }
   }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    void loadServices(false);
+    return () => {
+      mountedRef.current = false;
+    };
+  }, [loadServices]);
 
   const selectServiceForQuote = (category: string) => {
     setServiceType(category);
@@ -168,13 +206,29 @@ export function SolutionsPage() {
             </h2>
           </div>
 
-          {loading ? (
+          {error && (
+            <CatalogErrorBanner
+              message={error}
+              lang={lang}
+              retrying={retrying}
+              hasExistingData={services.length > 0}
+              onRetry={() => void loadServices(true)}
+            />
+          )}
+
+          {loading && services.length === 0 ? (
             <div className="space-y-4">
               {[1, 2, 3, 4].map((i) => (
                 <div key={i} className="h-24 bg-slate-200/70 rounded-xl animate-pulse" />
               ))}
             </div>
-          ) : (
+          ) : services.length === 0 && !error ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-600">
+              {lang === 'fr'
+                ? 'Aucun service numérique publié pour le moment.'
+                : 'No digital services published yet.'}
+            </div>
+          ) : services.length > 0 ? (
             <div className="space-y-4">
               {services.map((srv, index) => {
                 const open = expandedId === srv.id;
@@ -264,7 +318,7 @@ export function SolutionsPage() {
                 );
               })}
             </div>
-          )}
+          ) : null}
         </section>
 
         {/* Portfolio / Examples of Work */}

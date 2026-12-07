@@ -52,7 +52,7 @@ class AppErrorBoundary extends React.Component<
           <div className="max-w-md bg-white border border-slate-200 rounded-2xl p-8 space-y-4">
             <h1 className="text-xl font-bold text-[#0B132B]">Une erreur d’affichage est survenue</h1>
             <p className="text-sm text-slate-600">
-              Veuillez recharger la page. Si le problème persiste, contactez l’équipe LUDO_CONSULTING - TECHOVA.
+              Veuillez recharger la page. Si le problème persiste, contactez l’équipe LUDO_CONSULTING-TECHNOVA.
             </p>
             <button
               type="button"

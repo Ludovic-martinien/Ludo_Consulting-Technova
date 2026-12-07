@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { normalizeBrandDisplay, OFFICIAL_BRAND_NAME } from '../lib/siteConfig';
 import {
   getRedirectResult,
   onAuthStateChanged,
@@ -97,7 +98,7 @@ const AppContext = createContext<AppContextValue | null>(null);
 const DEFAULT_SETTINGS: SiteSettings = {
   id: 1,
   key: 'main',
-  brandName: 'LUDO_CONSULTING - TECHOVA',
+  brandName: OFFICIAL_BRAND_NAME,
   sloganFr: 'Innover - Développer - Réussir',
   sloganEn: 'Innovate - Develop - Succeed',
   logoUrl: '',
@@ -210,7 +211,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // Update SEO document title & canonical link dynamically per route
   useEffect(() => {
-    const brand = settings?.brandName || 'LUDO_CONSULTING - TECHOVA';
+    const brand = normalizeBrandDisplay(settings?.brandName);
     const titles: Record<string, string> = {
       '/': `${brand} — ${lang === 'fr' ? 'Formation IA, Solutions Digitales & Boutique' : 'AI Academy, Digital Solutions & Market'}`,
       '/a-propos': `${lang === 'fr' ? 'À propos' : 'About'} — ${brand}`,

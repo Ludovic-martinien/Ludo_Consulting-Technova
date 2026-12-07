@@ -53,7 +53,7 @@ export function LudoClientAssistantWidget() {
       id: 'welcome',
       role: 'assistant',
       content:
-        'Bonjour ! Je suis **LUDO AI CLIENT**, l’assistant officiel de **LUDO_CONSULTING - TECHOVA**. Posez-moi vos questions sur **LUDO ACADEMY**, **LUDO TECH**, **LUDO SHOP** ou nos modalités de paiement.',
+        'Bonjour ! Je suis **LUDO AI CLIENT**, l’assistant officiel de **LUDO_CONSULTING-TECHNOVA**. Posez-moi vos questions sur **LUDO ACADEMY**, **LUDO TECH**, **LUDO SHOP** ou nos modalités de paiement.',
     },
   ]);
   const [input, setInput] = useState('');

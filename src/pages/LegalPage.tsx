@@ -1,5 +1,11 @@
 import { Mail, MapPin, Phone } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import {
+  normalizeBrandDisplay,
+  OFFICIAL_EMAIL,
+  OFFICIAL_PHONE,
+  OFFICIAL_SITE_URL,
+} from '../lib/siteConfig';
 
 export type LegalVariant = 'privacy' | 'terms' | 'legal';
 
@@ -7,13 +13,11 @@ interface LegalPageProps {
   variant: LegalVariant;
 }
 
-const OFFICIAL_SITE_URL = 'https://3000-imzgjec075l2qdfkr32uc.e2b.app/';
-
 export function LegalPage({ variant }: LegalPageProps) {
   const { lang, navigate, settings } = useApp();
-  const brand = settings?.brandName || 'LUDO_CONSULTING - TECHOVA';
-  const phone = settings?.contactPhone || '+241 06 65 42 35';
-  const email = settings?.contactEmail || 'ludo.consulting3@gmail.com';
+  const brand = normalizeBrandDisplay(settings?.brandName);
+  const phone = settings?.contactPhone || OFFICIAL_PHONE;
+  const email = settings?.contactEmail || OFFICIAL_EMAIL;
   const location = settings?.cityCountry || 'Libreville, Gabon';
 
   const navLinks: Array<{ id: LegalVariant; href: string; labelFr: string; labelEn: string }> = [
@@ -301,8 +305,8 @@ export function LegalPage({ variant }: LegalPageProps) {
                 </h2>
                 <p>
                   {lang === 'fr'
-                    ? 'Tous les textes, icônes, visuels, logos et éléments logiciels présents sur cette plateforme sont la propriété de LUDO_CONSULTING - TECHOVA ou utilisés avec autorisation.'
-                    : 'All texts, icons, visuals, logos, and software assets on this platform are owned by LUDO_CONSULTING - TECHOVA or used under authorization.'}
+                    ? 'Tous les textes, icônes, visuels, logos et éléments logiciels présents sur cette plateforme sont la propriété de LUDO_CONSULTING-TECHNOVA ou utilisés avec autorisation.'
+                    : 'All texts, icons, visuals, logos, and software assets on this platform are owned by LUDO_CONSULTING-TECHNOVA or used under authorization.'}
                 </p>
               </section>
             </>

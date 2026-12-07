@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Menu, ShoppingBag, X } from 'lucide-react';
+import { Menu, Shield, ShoppingBag, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { BrandMark } from './BrandMark';
 import { PWAInstallButton } from './pwa/PWAInstallButton';
@@ -26,11 +26,7 @@ export function Header() {
     navigate(href);
   };
 
-  const primaryActionTarget = profile
-    ? profile.role === 'admin' && path !== '/admin'
-      ? '/espace'
-      : '/espace'
-    : '/auth';
+  const primaryActionTarget = profile ? '/espace' : '/auth';
 
   return (
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-slate-200">
@@ -87,6 +83,25 @@ export function Header() {
           <div className="hidden lg:block shrink-0">
             <PWAInstallButton variant="header" />
           </div>
+
+          {profile?.role === 'admin' && (
+            <a
+              href="/admin"
+              onClick={(e) => {
+                e.preventDefault();
+                handleNav('/admin');
+              }}
+              title={t.adminSpace}
+              className={`hidden sm:inline-flex items-center justify-center gap-1.5 h-10 px-3 text-sm font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                path.startsWith('/admin')
+                  ? 'bg-[#0B132B] text-white border-[#0B132B]'
+                  : 'border-slate-200 text-[#0B132B] hover:bg-slate-100'
+              }`}
+            >
+              <Shield className="w-4 h-4 text-[#C5A059]" aria-hidden="true" />
+              <span>Admin</span>
+            </a>
+          )}
 
           <a
             href={primaryActionTarget}

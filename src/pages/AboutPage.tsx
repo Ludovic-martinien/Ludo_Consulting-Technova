@@ -137,7 +137,7 @@ export function AboutPage() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
             <div className="lg:col-span-8 space-y-4">
               <p className="text-xs font-medium text-[#C5A059] tracking-wide">
-                {isFr ? 'À propos · LUDO_CONSULTING - TECHOVA' : 'About · LUDO_CONSULTING - TECHOVA'}
+                {isFr ? 'À propos · LUDO_CONSULTING-TECHNOVA' : 'About · LUDO_CONSULTING-TECHNOVA'}
               </p>
               <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight leading-[1.12] text-balance">
                 {isFr
@@ -164,7 +164,7 @@ export function AboutPage() {
                       LUDO_CONSULTING
                     </p>
                     <p className="text-[11px] font-mono tracking-[0.2em] text-[#C5A059] mt-0.5">
-                      TECHOVA
+                      TECHNOVA
                     </p>
                   </div>
                 </div>
@@ -193,10 +193,10 @@ export function AboutPage() {
                     src={BRAND_MEDIA.founderPortrait}
                     alt={
                       isFr
-                        ? 'Portrait officiel du fondateur de LUDO_CONSULTING - TECHOVA dans ses bureaux à Libreville'
-                        : 'Official portrait of the founder of LUDO_CONSULTING - TECHOVA in Libreville'
+                        ? 'Portrait officiel du fondateur de LUDO_CONSULTING-TECHNOVA dans ses bureaux à Libreville'
+                        : 'Official portrait of the founder of LUDO_CONSULTING-TECHNOVA in Libreville'
                     }
-                    fallbackLabel="Fondateur — LUDO_CONSULTING - TECHOVA"
+                    fallbackLabel="Fondateur — LUDO_CONSULTING-TECHNOVA"
                     aspectClass="aspect-[3/4]"
                     imgClassName="object-top"
                   />
@@ -206,8 +206,8 @@ export function AboutPage() {
                     role="img"
                     aria-label={
                       isFr
-                        ? 'Emplacement du portrait officiel du fondateur de LUDO_CONSULTING - TECHOVA'
-                        : 'Official founder portrait frame for LUDO_CONSULTING - TECHOVA'
+                        ? 'Emplacement du portrait officiel du fondateur de LUDO_CONSULTING-TECHNOVA'
+                        : 'Official founder portrait frame for LUDO_CONSULTING-TECHNOVA'
                     }
                   >
                     <img
@@ -221,7 +221,7 @@ export function AboutPage() {
                       {isFr ? 'Fondateur & Directeur' : 'Founder & Director'}
                     </p>
                     <p className="text-xs font-mono tracking-[0.18em] text-[#C5A059] mt-1">
-                      LUDO_CONSULTING - TECHOVA
+                      LUDO_CONSULTING-TECHNOVA
                     </p>
                     <p className="text-xs text-slate-400 mt-5 max-w-[26ch] leading-relaxed">
                       {isFr
@@ -235,7 +235,7 @@ export function AboutPage() {
                 <span className="font-semibold text-[#0B132B]">
                   {isFr ? 'Fondateur & Directeur' : 'Founder & Managing Director'}
                 </span>
-                <span>LUDO_CONSULTING - TECHOVA · {settings?.cityCountry || 'Libreville, Gabon'}</span>
+                <span>LUDO_CONSULTING-TECHNOVA · {settings?.cityCountry || 'Libreville, Gabon'}</span>
               </figcaption>
             </figure>
           </div>
@@ -255,8 +255,8 @@ export function AboutPage() {
             <div className="space-y-4 text-[15px] text-slate-600 leading-relaxed max-w-[66ch]">
               <p>
                 {isFr
-                  ? 'À l’origine de LUDO_CONSULTING - TECHOVA se trouve une conviction simple : les jeunes talents, entrepreneurs et organisations du Gabon et d’Afrique francophone disposent du potentiel nécessaire pour concevoir leurs propres solutions technologiques, à condition d’accéder à une formation exigeante, pragmatique et ancrée dans la réalité du marché.'
-                  : 'LUDO_CONSULTING - TECHOVA was founded on a clear conviction: young talents, entrepreneurs, and organizations across Gabon and Francophone Africa have the potential to build their own technology solutions when supported by practical, rigorous, market-grounded training.'}
+                  ? 'À l’origine de LUDO_CONSULTING-TECHNOVA se trouve une conviction simple : les jeunes talents, entrepreneurs et organisations du Gabon et d’Afrique francophone disposent du potentiel nécessaire pour concevoir leurs propres solutions technologiques, à condition d’accéder à une formation exigeante, pragmatique et ancrée dans la réalité du marché.'
+                  : 'LUDO_CONSULTING-TECHNOVA was founded on a clear conviction: young talents, entrepreneurs, and organizations across Gabon and Francophone Africa have the potential to build their own technology solutions when supported by practical, rigorous, market-grounded training.'}
               </p>
               <p>
                 {isFr
@@ -348,8 +348,8 @@ export function AboutPage() {
             </h2>
             <p className="text-sm text-slate-600 leading-relaxed">
               {isFr
-                ? 'LUDO_CONSULTING - TECHOVA accompagne les particuliers, porteurs de projets, PME et institutions afin de combler le fossé entre le potentiel des technologies modernes — notamment l’intelligence artificielle — et leur mise en œuvre concrète sur le terrain.'
-                : 'LUDO_CONSULTING - TECHOVA supports individuals, founders, SMEs, and institutions to bridge the gap between modern technologies — especially AI — and real-world execution.'}
+                ? 'LUDO_CONSULTING-TECHNOVA accompagne les particuliers, porteurs de projets, PME et institutions afin de combler le fossé entre le potentiel des technologies modernes — notamment l’intelligence artificielle — et leur mise en œuvre concrète sur le terrain.'
+                : 'LUDO_CONSULTING-TECHNOVA supports individuals, founders, SMEs, and institutions to bridge the gap between modern technologies — especially AI — and real-world execution.'}
             </p>
           </div>
           <div className="bg-white border border-slate-200 rounded-xl p-8 space-y-3">

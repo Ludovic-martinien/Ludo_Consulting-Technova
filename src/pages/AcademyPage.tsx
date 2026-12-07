@@ -1,7 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Calendar, Users } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { MediaFrame } from '../components/MediaFrame';
+import {
+  CatalogErrorBanner,
+  classifyCatalogNetworkError,
+  classifyCatalogResponseError,
+} from '../components/CatalogErrorBanner';
 import { formatDate, formatXaf } from '../lib/format';
 import { resolveApiUrl } from '../lib/apiUrl';
 import { pickLang } from '../lib/i18n';
@@ -11,28 +16,62 @@ export function AcademyPage() {
   const { navigate, lang, t } = useApp();
   const [courses, setCourses] = useState<Course[]>([]);
   const [loading, setLoading] = useState(true);
+  const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<'all' | 'published' | 'coming_soon'>('all');
+  const mountedRef = useRef(true);
+  const langRef = useRef(lang);
+  langRef.current = lang;
+
+  const loadCourses = useCallback(async (isRetry = false) => {
+    if (isRetry) {
+      setRetrying(true);
+    } else {
+      setLoading(true);
+    }
+    try {
+      const res = await fetch(resolveApiUrl('/api/public/courses'));
+      if (!res.ok) {
+        const message = await classifyCatalogResponseError(
+          res,
+          langRef.current,
+          'Impossible de charger le catalogue des formations.',
+          'Unable to load the courses catalog.',
+        );
+        if (mountedRef.current) setError(message);
+        return;
+      }
+      const data = (await res.json()) as Course[];
+      if (mountedRef.current) {
+        setCourses(data);
+        setError(null);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(
+          classifyCatalogNetworkError(
+            err,
+            langRef.current,
+            'Impossible de charger le catalogue des formations.',
+            'Unable to load the courses catalog.',
+          ),
+        );
+      }
+    } finally {
+      if (mountedRef.current) {
+        setLoading(false);
+        setRetrying(false);
+      }
+    }
+  }, []);
 
   useEffect(() => {
-    let active = true;
-    const load = async () => {
-      try {
-        const res = await fetch(resolveApiUrl('/api/public/courses'));
-        if (!res.ok) throw new Error('Impossible de charger le catalogue des formations.');
-        const data = (await res.json()) as Course[];
-        if (active) setCourses(data);
-      } catch (err) {
-        if (active) setError(err instanceof Error ? err.message : 'Erreur réseau.');
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
-    void load();
+    mountedRef.current = true;
+    void loadCourses(false);
     return () => {
-      active = false;
+      mountedRef.current = false;
     };
-  }, []);
+  }, [loadCourses]);
 
   const filtered = useMemo(() => {
     if (statusFilter === 'all') return courses;
@@ -104,31 +143,39 @@ export function AcademyPage() {
         </div>
 
         {error && (
-          <div className="p-4 bg-white border border-red-200 rounded-lg text-sm text-red-700">{error}</div>
+          <CatalogErrorBanner
+            message={error}
+            lang={lang}
+            retrying={retrying}
+            hasExistingData={courses.length > 0}
+            onRetry={() => void loadCourses(true)}
+          />
         )}
 
         {/* Courses Grid */}
-        {loading ? (
+        {loading && courses.length === 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {[1, 2, 3].map((i) => (
               <div key={i} className="h-96 bg-slate-200/70 rounded-xl animate-pulse" />
             ))}
           </div>
         ) : filtered.length === 0 ? (
-          <div className="bg-white border border-slate-200 rounded-xl p-12 text-center space-y-3">
-            <p className="text-sm text-slate-600">
-              {lang === 'fr'
-                ? 'Aucune formation ne correspond à ce filtre.'
-                : 'No courses match this filter.'}
-            </p>
-            <button
-              type="button"
-              onClick={() => setStatusFilter('all')}
-              className="text-sm font-semibold text-[#2563EB] hover:underline cursor-pointer"
-            >
-              {lang === 'fr' ? 'Afficher tout le catalogue' : 'Show all courses'}
-            </button>
-          </div>
+          error && courses.length === 0 ? null : (
+            <div className="bg-white border border-slate-200 rounded-xl p-12 text-center space-y-3">
+              <p className="text-sm text-slate-600">
+                {lang === 'fr'
+                  ? 'Aucune formation ne correspond à ce filtre.'
+                  : 'No courses match this filter.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('all')}
+                className="text-sm font-semibold text-[#2563EB] hover:underline cursor-pointer"
+              >
+                {lang === 'fr' ? 'Afficher tout le catalogue' : 'Show all courses'}
+              </button>
+            </div>
+          )
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {filtered.map((course) => {
