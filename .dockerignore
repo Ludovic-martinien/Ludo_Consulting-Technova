@@ -32,6 +32,8 @@ drizzle/rollback_*.sql
 # Local database backups & ephemeral dev upload directories
 private_storage/backups
 private_storage/backups/**
+exports
+exports/**
 private_storage/live_docs/**
 private_storage/live_recordings/**
 private_storage/payment_proofs/**

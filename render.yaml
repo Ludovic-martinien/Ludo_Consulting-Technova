@@ -1,0 +1,74 @@
+# =============================================================================
+# Ludo_Consulting-TechNova — Render Blueprint (Free Tier)
+# Architecture : Vercel (Frontend) -> Render Free (Express 4 + WS + SSE)
+#                -> Neon PostgreSQL Free (69 tables, Drizzle ORM)
+#                -> Firebase Auth (ludo-consulting-technova)
+#
+# IMPORTANT :
+#  - ZERO secret stocké dans ce fichier.
+#  - `region: frankfurt` réduit la latence depuis Libreville / l'Afrique francophone
+#    (choisissez aussi AWS Europe Frankfurt eu-central-1 sur Neon).
+#  - `DATABASE_URL` doit utiliser l'URL DIRECTE (non `-pooler`) de Neon afin que
+#    les verrous de session PostgreSQL (`pg_try_advisory_lock`) fonctionnent.
+#  - Plan gratuit Render : 512 Mo RAM, ~0,1 vCPU, 750 h/mois, veille après 15 min
+#    d'inactivité (~50-60 s de réveil au premier appel).
+# =============================================================================
+services:
+  - type: web
+    name: ludo-consulting-api
+    runtime: node
+    plan: free
+    region: frankfurt
+    autoDeploy: true
+    healthCheckPath: /api/health
+    buildCommand: >-
+      if [ -f package-lock.json ]; then
+        npm ci --include=dev --no-audit --no-fund;
+      else
+        npm install --include=dev --no-audit --no-fund;
+      fi && npm run build:backend
+    startCommand: npm run start:render
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: API_ONLY_MODE
+        value: "true"
+      - key: APP_URL
+        value: https://ludoconsulting-technova.vercel.app
+      - key: ALLOWED_ORIGINS
+        value: https://ludoconsulting-technova.vercel.app
+      - key: FIREBASE_PROJECT_ID
+        value: ludo-consulting-technova
+      - key: ADMIN_EMAILS
+        value: lichtensteinerleroitelet@gmail.com
+      - key: SQL_POOL_MAX
+        value: "5"
+      - key: PRIVATE_STORAGE_BACKEND
+        value: postgres_blob
+      - key: AI_WORKER_MODE
+        value: cron_only
+      - key: SASPAY_ENV
+        value: sandbox
+
+      # Secrets générés automatiquement et persistés par Render (jamais dans GitHub)
+      - key: DOWNLOAD_TOKEN_SECRET
+        generateValue: true
+      - key: LIVE_TOKEN_SECRET
+        generateValue: true
+      - key: CRON_SECRET
+        generateValue: true
+
+      # Secret obligatoire à saisir manuellement dans le tableau de bord Render
+      # (URL directe Neon PostgreSQL avec ?sslmode=require, sans "-pooler")
+      - key: DATABASE_URL
+        sync: false
+
+      # Variables optionnelles (à renseigner uniquement si vous activez ces modules)
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: SASPAY_WEBHOOK_SECRET
+        sync: false
+      - key: PAYMENT_WEBHOOK_SECRET
+        sync: false

@@ -1,5 +1,5 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { Pool } from 'pg';
+import { Pool, type PoolConfig } from 'pg';
 import * as schema from './schema.ts';
 
 declare global {
@@ -9,7 +9,7 @@ declare global {
 const TRANSIENT_PG_CODES = new Set([
   '57P01', // admin_shutdown
   '57P02', // crash_shutdown
-  '57P03', // cannot_connect_now (e.g. Cloud SQL waking up)
+  '57P03', // cannot_connect_now (e.g. Cloud SQL / Neon waking up)
   '08000', // connection_exception
   '08001', // sqlclient_unable_to_establish_sqlconnection
   '08003', // connection_does_not_exist
@@ -24,7 +24,7 @@ const TRANSIENT_PG_CODES = new Set([
 ]);
 
 const TRANSIENT_MESSAGE_RE =
-  /connection terminated|server closed the connection|socket hang up|terminating connection due to administrator|Client has encountered a connection error|the database system is starting up/i;
+  /connection terminated|server closed the connection|socket hang up|terminating connection due to administrator|Client has encountered a connection error|the database system is starting up|endpoint is starting|control plane request failed|connection closed/i;
 
 export function isTransientSqlConnectionError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
@@ -43,37 +43,104 @@ export function isTransientSqlConnectionError(err: unknown): boolean {
 
 function parsePoolMax(): number {
   const raw = Number(process.env.SQL_POOL_MAX);
-  if (Number.isInteger(raw) && raw >= 2 && raw <= 30) return raw;
+  if (Number.isInteger(raw) && raw >= 1 && raw <= 30) return raw;
+  // Leaner default pool size on Render free tier (512 MB RAM) and serverless Neon
+  if (process.env.RENDER === 'true' || Boolean(process.env.DATABASE_URL?.trim())) {
+    return 5;
+  }
   return 10;
+}
+
+function shouldUseSslForConnectionUrl(rawUrl: string): boolean {
+  const explicit = (process.env.SQL_SSL || '').trim().toLowerCase();
+  if (['false', '0', 'disable', 'off'].includes(explicit)) return false;
+  if (['true', '1', 'require', 'on'].includes(explicit)) return true;
+
+  try {
+    const parsed = new URL(rawUrl);
+    const sslMode = (parsed.searchParams.get('sslmode') || '').trim().toLowerCase();
+    if (sslMode === 'disable') return false;
+    if (['require', 'prefer', 'verify-ca', 'verify-full', 'no-verify'].includes(sslMode)) {
+      return true;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === '::1') {
+      return false;
+    }
+    if (
+      host.endsWith('.neon.tech') ||
+      host.endsWith('.supabase.co') ||
+      host.endsWith('.supabase.com') ||
+      host.endsWith('.render.com')
+    ) {
+      return true;
+    }
+  } catch {
+    // Fall back to explicit flag only if URL parsing fails
+  }
+  return false;
+}
+
+function buildPoolConfig(): PoolConfig {
+  const shared: PoolConfig = {
+    max: parsePoolMax(),
+    // Release idle sockets quickly so Neon / Cloud SQL can scale to zero cleanly
+    // without leaving stale pooled connections sitting open or consuming CU-hours.
+    idleTimeoutMillis: 10000,
+    // Allow up to 30s for serverless PostgreSQL cold wake-ups (e.g. Neon free tier)
+    connectionTimeoutMillis: 30000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10000,
+    maxUses: 7500,
+    allowExitOnIdle: true,
+  };
+
+  const databaseUrl = process.env.DATABASE_URL?.trim();
+  if (databaseUrl) {
+    const useSsl = shouldUseSslForConnectionUrl(databaseUrl);
+    const rejectUnauthorized = process.env.SQL_SSL_REJECT_UNAUTHORIZED !== 'false';
+    try {
+      const parsed = new URL(databaseUrl);
+      if (parsed.hostname.includes('-pooler.')) {
+        console.warn(
+          '[db] DATABASE_URL points to a pooled endpoint (-pooler). Use the direct Neon connection URL so PostgreSQL session advisory locks work reliably.'
+        );
+      }
+    } catch {
+      // Ignore parse warning; pg will report malformed connection strings explicitly.
+    }
+    return {
+      ...shared,
+      connectionString: databaseUrl,
+      ...(useSsl ? { ssl: { rejectUnauthorized } } : {}),
+    };
+  }
+
+  // Backward-compatible object configuration (Cloud SQL Auth Proxy Unix socket or TCP host)
+  const host = process.env.SQL_HOST?.trim() || undefined;
+  const isUnixSocket = Boolean(host && host.startsWith('/'));
+  const rawPort = Number(process.env.SQL_PORT);
+  const port = !isUnixSocket && Number.isInteger(rawPort) && rawPort > 0 ? rawPort : undefined;
+  const useSsl =
+    !isUnixSocket &&
+    ['true', '1', 'require'].includes((process.env.SQL_SSL || '').trim().toLowerCase());
+
+  return {
+    ...shared,
+    host,
+    ...(port ? { port } : {}),
+    user: process.env.SQL_USER,
+    password: process.env.SQL_PASSWORD,
+    database: process.env.SQL_DB_NAME,
+    ...(useSsl
+      ? { ssl: { rejectUnauthorized: process.env.SQL_SSL_REJECT_UNAUTHORIZED !== 'false' } }
+      : {}),
+  };
 }
 
 export const createPool = () => {
   if (!global._postgresPool) {
-    const host = process.env.SQL_HOST?.trim() || undefined;
-    const isUnixSocket = Boolean(host && host.startsWith('/'));
-    const rawPort = Number(process.env.SQL_PORT);
-    const port = !isUnixSocket && Number.isInteger(rawPort) && rawPort > 0 ? rawPort : undefined;
-    const useSsl =
-      !isUnixSocket &&
-      ['true', '1', 'require'].includes((process.env.SQL_SSL || '').trim().toLowerCase());
-
-    global._postgresPool = new Pool({
-      host,
-      ...(port ? { port } : {}),
-      user: process.env.SQL_USER,
-      password: process.env.SQL_PASSWORD,
-      database: process.env.SQL_DB_NAME,
-      ...(useSsl ? { ssl: { rejectUnauthorized: process.env.SQL_SSL_REJECT_UNAUTHORIZED !== 'false' } } : {}),
-      max: parsePoolMax(),
-      // Release idle sockets quickly so proxy restarts or Cloud SQL scale-to-zero
-      // do not leave stale pooled connections sitting open.
-      idleTimeoutMillis: 5000,
-      connectionTimeoutMillis: 20000,
-      keepAlive: true,
-      keepAliveInitialDelayMillis: 10000,
-      maxUses: 7500,
-      allowExitOnIdle: true,
-    });
+    global._postgresPool = new Pool(buildPoolConfig());
 
     global._postgresPool.on('error', (err) => {
       // pg.Pool automatically evicts an errored idle client and opens a fresh

@@ -8,4 +8,7 @@ coverage/
 .env*
 !.env.example
 private_storage/backups/
-
+exports/neon_data.sql
+exports/*_data.sql
+*snapshot*.json
+server.js
