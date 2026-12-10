@@ -577,9 +577,77 @@ export function buildMissingConfigError(
 export function buildSessionSyncError(
   status: number | null,
   lang: Lang = 'fr',
-  serverMessage?: string
+  serverMessage?: string,
+  serverCode?: string,
+  meta?: { expectedProject?: string; tokenProject?: string }
 ): AuthDiagnosticError {
   const isFr = lang === 'fr';
+
+  if (serverCode === 'FIREBASE_PROJECT_MISMATCH') {
+    const projectHint =
+      meta?.expectedProject || meta?.tokenProject
+        ? isFr
+          ? `Projet attendu côté serveur : « ${meta.expectedProject || '?'} », jeton reçu du projet : « ${meta.tokenProject || '?'} ». Alignez FIREBASE_PROJECT_ID (Render) et les variables VITE_FIREBASE_* (Vercel).`
+          : `Server expects Firebase project “${meta.expectedProject || '?'}”, received token from “${meta.tokenProject || '?'}”. Align FIREBASE_PROJECT_ID (Render) and VITE_FIREBASE_* (Vercel).`
+        : isFr
+          ? 'Alignez FIREBASE_PROJECT_ID (Render) et les 6 variables VITE_FIREBASE_* (Vercel) sur le même projet Firebase.'
+          : 'Align FIREBASE_PROJECT_ID (Render) and all 6 VITE_FIREBASE_* variables (Vercel) to the same Firebase project.';
+    return {
+      code: 'session/project-mismatch',
+      category: 'config',
+      title: isFr ? 'Projet Firebase désaligné' : 'Firebase project mismatch',
+      message:
+        serverMessage ||
+        (isFr
+          ? 'Votre session Google provient d’un autre projet Firebase que celui configuré sur le serveur API.'
+          : 'Your Google session belongs to a different Firebase project than the API server.'),
+      hint: projectHint,
+      isSilentCancel: false,
+      shouldFallbackToRedirect: false,
+      offerRedirectOption: false,
+      retryable: false,
+    };
+  }
+
+  if (serverCode === 'DATABASE_UNAVAILABLE') {
+    return {
+      code: 'session/database-unavailable',
+      category: 'session',
+      title: isFr ? 'Base de données en cours de réveil' : 'Database waking up',
+      message:
+        serverMessage ||
+        (isFr
+          ? 'Votre compte Google est bien authentifié, mais la base de données PostgreSQL est momentanément indisponible.'
+          : 'Your Google account is signed in, but the PostgreSQL database is temporarily unavailable.'),
+      hint: isFr
+        ? 'Patientez quelques secondes puis cliquez sur « Réessayer la synchronisation ».'
+        : 'Wait a few seconds and click “Retry profile sync”.',
+      isSilentCancel: false,
+      shouldFallbackToRedirect: false,
+      offerRedirectOption: false,
+      retryable: true,
+    };
+  }
+
+  if (serverCode === 'AUTH_CERT_FETCH_ERROR') {
+    return {
+      code: 'session/auth-service-unavailable',
+      category: 'session',
+      title: isFr ? 'Vérification temporairement indisponible' : 'Verification temporarily unavailable',
+      message:
+        serverMessage ||
+        (isFr
+          ? 'Le serveur n’a pas pu joindre les certificats publics Google pour vérifier votre session.'
+          : 'The server could not reach Google public certificates to verify your session.'),
+      hint: isFr
+        ? 'Cliquez sur « Réessayer la synchronisation » dans un instant.'
+        : 'Click “Retry profile sync” in a moment.',
+      isSilentCancel: false,
+      shouldFallbackToRedirect: false,
+      offerRedirectOption: false,
+      retryable: true,
+    };
+  }
 
   if (status === 404 || status === 502 || status === 503 || status === 504) {
     return {
@@ -590,7 +658,7 @@ export function buildSessionSyncError(
         ? `Votre compte Google est bien authentifié, mais le serveur API (/api/me) a répondu HTTP ${status}. Impossible de charger votre profil.`
         : `Your Google account is signed in, but the backend API (/api/me) returned HTTP ${status}. Profile could not be loaded.`,
       hint: isFr
-        ? 'Déployez le serveur Express (Cloud Run / Render / Railway) et configurez VITE_API_BASE_URL (et ALLOWED_ORIGINS côté serveur) sur Vercel.'
+        ? 'Déployez le serveur Express (Render / Cloud Run) et configurez VITE_API_BASE_URL (et ALLOWED_ORIGINS côté serveur) sur Vercel.'
         : 'Deploy the Express backend and configure VITE_API_BASE_URL (plus server ALLOWED_ORIGINS) on Vercel.',
       isSilentCancel: false,
       shouldFallbackToRedirect: false,
@@ -609,10 +677,16 @@ export function buildSessionSyncError(
         (isFr
           ? 'Le serveur n’a pas pu valider votre jeton Google. Reconnectez-vous ou vérifiez la correspondance du projet Firebase.'
           : 'The server could not verify your Google token. Sign in again or verify Firebase project alignment.'),
+      hint:
+        serverCode === 'ACCOUNT_SUSPENDED' || serverCode === 'ACCOUNT_RESTRICTED'
+          ? undefined
+          : isFr
+            ? 'Cliquez sur « Réessayer la synchronisation » ou déconnectez-vous puis reconnectez-vous.'
+            : 'Click “Retry profile sync” or sign out and sign back in.',
       isSilentCancel: false,
       shouldFallbackToRedirect: false,
       offerRedirectOption: false,
-      retryable: true,
+      retryable: serverCode !== 'ACCOUNT_SUSPENDED',
     };
   }
 

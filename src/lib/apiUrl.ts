@@ -18,7 +18,13 @@ function readRawApiBaseUrl(): string {
 }
 
 export function normalizeApiBaseUrl(raw: string | undefined | null): string {
-  const cleaned = typeof raw === 'string' ? raw.trim() : '';
+  const cleaned =
+    typeof raw === 'string'
+      ? raw
+          .trim()
+          .replace(/^(['"])(.*)\1$/, '$2')
+          .trim()
+      : '';
   if (!cleaned) return '';
   try {
     const parsed = new URL(cleaned);

@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import { notifications, profiles, siteSettings } from './schema.ts';
 
@@ -27,6 +27,7 @@ export async function getOrCreateProfile(params: {
     const email = params.email.trim().toLowerCase();
     const shouldBeAdmin = params.emailVerified === true && isConfiguredAdminEmail(email);
 
+    // 1. Primary lookup by Firebase Auth UID
     const existing = await db
       .select()
       .from(profiles)
@@ -51,7 +52,7 @@ export async function getOrCreateProfile(params: {
         .set({
           email,
           role: nextRole,
-          fullName: current.fullName || params.fullName || email.split('@')[0],
+          fullName: current.fullName || params.fullName?.trim() || email.split('@')[0],
           avatarUrl: current.avatarUrl || params.avatarUrl || '',
           updatedAt: new Date(),
         })
@@ -61,6 +62,38 @@ export async function getOrCreateProfile(params: {
       return updated[0] || current;
     }
 
+    // 2. Continuity across Firebase projects (e.g. preview -> dedicated production project):
+    // ONLY when Firebase confirms email_verified === true, relink an existing canonical profile
+    // matching the exact verified email so existing clients keep their orders/enrollments/role/status.
+    if (params.emailVerified === true) {
+      const byVerifiedEmail = await db
+        .select()
+        .from(profiles)
+        .where(sql`lower(trim(${profiles.email})) = ${email}`)
+        .orderBy(asc(profiles.id))
+        .limit(1);
+
+      if (byVerifiedEmail[0]) {
+        const canonical = byVerifiedEmail[0];
+        const nextRole = shouldBeAdmin && canonical.role !== 'admin' ? 'admin' : canonical.role;
+        const relinked = await db
+          .update(profiles)
+          .set({
+            uid: params.uid,
+            email,
+            role: nextRole,
+            fullName: canonical.fullName || params.fullName?.trim() || email.split('@')[0],
+            avatarUrl: canonical.avatarUrl || params.avatarUrl || '',
+            updatedAt: new Date(),
+          })
+          .where(eq(profiles.id, canonical.id))
+          .returning();
+
+        return relinked[0] || { ...canonical, uid: params.uid, email, role: nextRole };
+      }
+    }
+
+    // 3. First sign-in: provision a new isolated PostgreSQL profile
     const inserted = await db
       .insert(profiles)
       .values({
@@ -81,7 +114,7 @@ export async function getOrCreateProfile(params: {
 
     return inserted[0];
   } catch (error) {
-    console.error('Database error in getOrCreateProfile:', error);
+    console.error('Database error in getOrCreateProfile:', error instanceof Error ? error.message : 'unknown');
     throw new Error('Impossible de synchroniser le profil utilisateur.', { cause: error });
   }
 }

@@ -100,7 +100,11 @@ import {
   stopAiBackgroundWorker,
 } from './src/lib/aiManager/engine.ts';
 import { getPrivateStorageStatus } from './src/lib/storage/privateFileStore.ts';
-import { activeFirebaseAdminProjectId } from './src/lib/firebase-admin.ts';
+import {
+  activeFirebaseAdminProjectId,
+  allowedFirebaseAdminProjectIds,
+  firebaseAdminProjectSource,
+} from './src/lib/firebase-admin.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -391,6 +395,9 @@ async function startServer() {
       storage: storageStatus,
       aiWorkerMode: getAiWorkerMode(),
       firebaseProjectConfigured: Boolean(activeFirebaseAdminProjectId),
+      firebaseProjectId: activeFirebaseAdminProjectId,
+      firebaseAllowedProjectIds: allowedFirebaseAdminProjectIds,
+      firebaseProjectSource: firebaseAdminProjectSource,
       timestamp: new Date().toISOString(),
     });
   });

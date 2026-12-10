@@ -253,32 +253,55 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     link.href = canonicalUrl;
   }, [path, lang, settings?.brandName]);
 
+  const getValidIdToken = useCallback(async (user: User, forceRefresh = false): Promise<string> => {
+    let token = await user.getIdToken(forceRefresh);
+    if (!forceRefresh && (!token || token.split('.').length !== 3)) {
+      token = await user.getIdToken(true);
+    }
+    return token;
+  }, []);
+
   const apiFetch = useCallback(
     async <T = unknown>(url: string, init?: RequestInit & { requireAuth?: boolean }): Promise<T> => {
-      const headers = new Headers(init?.headers || {});
-      if (!headers.has('Content-Type') && init?.body && typeof init.body === 'string') {
-        headers.set('Content-Type', 'application/json');
+      const executeFetch = async (forceRefresh: boolean) => {
+        const headers = new Headers(init?.headers || {});
+        if (!headers.has('Content-Type') && init?.body && typeof init.body === 'string') {
+          headers.set('Content-Type', 'application/json');
+        }
+
+        const activeUser = auth.currentUser;
+        if (activeUser) {
+          const token = await getValidIdToken(activeUser, forceRefresh);
+          headers.set('Authorization', `Bearer ${token}`);
+        } else if (init?.requireAuth) {
+          throw new Error(
+            lang === 'fr'
+              ? 'Veuillez vous connecter pour effectuer cette action.'
+              : 'Please sign in to perform this action.'
+          );
+        }
+
+        const res = await fetch(resolveApiUrl(url), {
+          ...init,
+          headers,
+        });
+
+        const contentType = res.headers.get('content-type') || '';
+        const data = contentType.includes('application/json') ? await res.json() : await res.text();
+        return { res, data, hasUser: Boolean(activeUser) };
+      };
+
+      let { res, data, hasUser } = await executeFetch(false);
+
+      if (res.status === 401 && hasUser) {
+        const errCode =
+          typeof data === 'object' && data && 'code' in data && typeof data.code === 'string'
+            ? data.code
+            : '';
+        if (errCode !== 'FIREBASE_PROJECT_MISMATCH' && errCode !== 'TOKEN_REVOKED') {
+          ({ res, data } = await executeFetch(true));
+        }
       }
-
-      const activeUser = auth.currentUser;
-      if (activeUser) {
-        const token = await activeUser.getIdToken();
-        headers.set('Authorization', `Bearer ${token}`);
-      } else if (init?.requireAuth) {
-        throw new Error(
-          lang === 'fr'
-            ? 'Veuillez vous connecter pour effectuer cette action.'
-            : 'Please sign in to perform this action.'
-        );
-      }
-
-      const res = await fetch(resolveApiUrl(url), {
-        ...init,
-        headers,
-      });
-
-      const contentType = res.headers.get('content-type') || '';
-      const data = contentType.includes('application/json') ? await res.json() : await res.text();
 
       if (!res.ok) {
         const msg =
@@ -290,7 +313,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       return data as T;
     },
-    [lang]
+    [getValidIdToken, lang]
   );
 
   const syncProfileDetailed = useCallback(
@@ -305,37 +328,97 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return activeSync.promise;
       }
 
+      const fetchMe = async (forceRefresh: boolean) => {
+        const token = await getValidIdToken(user, forceRefresh);
+        const res = await fetch(resolveApiUrl('/api/me'), {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        return res;
+      };
+
       const promise = (async (): Promise<ProfileSyncResult> => {
         try {
-          const token = await user.getIdToken(Boolean(opts?.forceTokenRefresh));
-          const res = await fetch(resolveApiUrl('/api/me'), {
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          if (!res.ok) {
+          const initialForce = Boolean(opts?.forceTokenRefresh);
+          let res = await fetchMe(initialForce);
+
+          const parseErrorPayload = async (response: Response) => {
             let serverMsg: string | undefined;
             let serverCode: string | undefined;
+            let expectedProject: string | undefined;
+            let tokenProject: string | undefined;
             try {
-              const ct = res.headers.get('content-type') || '';
+              const ct = response.headers.get('content-type') || '';
               if (ct.includes('application/json')) {
-                const payload = (await res.json()) as { error?: unknown; code?: unknown };
+                const payload = (await response.json()) as {
+                  error?: unknown;
+                  code?: unknown;
+                  expectedProject?: unknown;
+                  tokenProject?: unknown;
+                };
                 if (typeof payload.error === 'string' && payload.error.trim()) {
                   serverMsg = payload.error.trim();
                 }
                 if (typeof payload.code === 'string' && payload.code.trim()) {
                   serverCode = payload.code.trim();
                 }
+                if (typeof payload.expectedProject === 'string' && payload.expectedProject.trim()) {
+                  expectedProject = payload.expectedProject.trim();
+                }
+                if (typeof payload.tokenProject === 'string' && payload.tokenProject.trim()) {
+                  tokenProject = payload.tokenProject.trim();
+                }
               }
             } catch {
               // ignore non-JSON error body
             }
-            if (res.status === 401 && serverCode === 'FIREBASE_PROJECT_MISMATCH') {
-              void signOut(auth).catch(() => {});
+            return { serverMsg, serverCode, expectedProject, tokenProject };
+          };
+
+          if (!res.ok) {
+            let parsed = await parseErrorPayload(res);
+
+            // Automatic one-time forced token refresh when /api/me returns 401 (expired/rotated token),
+            // unless the failure is explicitly a Firebase project mismatch or revoked session.
+            if (
+              res.status === 401 &&
+              !initialForce &&
+              parsed.serverCode !== 'FIREBASE_PROJECT_MISMATCH' &&
+              parsed.serverCode !== 'TOKEN_REVOKED'
+            ) {
+              res = await fetchMe(true);
+              if (!res.ok) {
+                parsed = await parseErrorPayload(res);
+              }
             }
-            const mapped = buildSessionSyncError(res.status, langRef.current, serverMsg);
-            logAuthError('profile-sync', { status: res.status, serverMsg, serverCode }, mapped);
-            setProfile(null);
-            return { profile: null, error: mapped };
+
+            if (!res.ok) {
+              if (
+                res.status === 401 &&
+                (parsed.serverCode === 'FIREBASE_PROJECT_MISMATCH' ||
+                  parsed.serverCode === 'TOKEN_REVOKED')
+              ) {
+                void signOut(auth).catch(() => {});
+              }
+              const mapped = buildSessionSyncError(
+                res.status,
+                langRef.current,
+                parsed.serverMsg,
+                parsed.serverCode,
+                {
+                  expectedProject: parsed.expectedProject,
+                  tokenProject: parsed.tokenProject,
+                }
+              );
+              logAuthError(
+                'profile-sync',
+                { status: res.status, serverCode: parsed.serverCode },
+                mapped
+              );
+              setProfile(null);
+              return { profile: null, error: mapped };
+            }
           }
+
           const data = (await res.json()) as Profile;
           setProfile(data);
           setAuthError(null);
@@ -355,7 +438,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       profileSyncInFlightRef.current = { uid: user.uid, promise };
       return promise;
     },
-    []
+    [getValidIdToken]
   );
 
   const syncProfile = useCallback(

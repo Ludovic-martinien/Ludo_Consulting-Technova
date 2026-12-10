@@ -15,7 +15,11 @@ import {
 } from './apiUrl';
 
 function cleanEnv(envValue: string | undefined): string {
-  return typeof envValue === 'string' ? envValue.trim() : '';
+  if (typeof envValue !== 'string') return '';
+  return envValue
+    .trim()
+    .replace(/^(['"])(.*)\1$/, '$2')
+    .trim();
 }
 
 function normalizeAuthDomain(raw: string): string {

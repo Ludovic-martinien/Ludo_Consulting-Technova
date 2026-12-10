@@ -1,9 +1,13 @@
 import type { Request, Response, NextFunction } from 'express';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { eq } from 'drizzle-orm';
-import { isAudienceMismatchError, verifyFirebaseIdToken } from '../lib/firebase-admin.ts';
+import {
+  allowedFirebaseAdminProjectIds,
+  classifyAdminTokenError,
+  verifyFirebaseIdToken,
+} from '../lib/firebase-admin.ts';
 import { getOrCreateProfile } from '../db/repository.ts';
-import { db } from '../db/index.ts';
+import { db, isTransientSqlConnectionError } from '../db/index.ts';
 import { auditLogs, profiles } from '../db/schema.ts';
 import {
   hasAnyPermission,
@@ -41,6 +45,15 @@ const lastLoginTouchCache = new Map<number, number>();
 
 // Safe write endpoints allowed even when an account is in read-only `restricted` mode
 const RESTRICTED_SAFE_WRITE_PATHS = new Set(['/api/notifications/read-all']);
+
+function extractBearerToken(headerValue: string | string[] | undefined): string | null {
+  const raw = Array.isArray(headerValue) ? headerValue[0] : headerValue;
+  if (typeof raw !== 'string') return null;
+  const match = /^Bearer\s+(.+)$/i.exec(raw.trim());
+  if (!match) return null;
+  const token = match[1].trim();
+  return token || null;
+}
 
 function touchLastLoginAsync(profileId: number) {
   const now = Date.now();
@@ -92,92 +105,149 @@ function logBlockedAccessAsync(params: {
 }
 
 export const requireAuth = async (req: AuthRequest, res: Response, next: NextFunction) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'Authentification requise. Veuillez vous connecter.' });
+  const rawAuthHeader = req.headers.authorization;
+  if (typeof rawAuthHeader !== 'string' || !/^Bearer(?:\s|$)/i.test(rawAuthHeader.trim())) {
+    return res.status(401).json({
+      code: 'AUTH_HEADER_MISSING',
+      error: 'Authentification requise. Veuillez vous connecter.',
+    });
   }
 
-  const token = authHeader.slice('Bearer '.length).trim();
+  const token = extractBearerToken(rawAuthHeader);
   if (!token) {
-    return res.status(401).json({ error: 'Jeton d’authentification manquant.' });
+    return res.status(401).json({
+      code: 'TOKEN_MISSING',
+      error: 'Jeton d’authentification manquant.',
+    });
   }
 
+  // Step 1: Verify Firebase ID Token cryptographically (isolated from DB sync)
+  let decoded: DecodedIdToken;
   try {
-    const decoded = await verifyFirebaseIdToken(token);
-    if (!decoded.email) {
-      return res.status(401).json({ error: 'Compte sans adresse e-mail vérifiable.' });
+    decoded = await verifyFirebaseIdToken(token);
+  } catch (tokenError) {
+    const classified = classifyAdminTokenError(tokenError, token);
+    console.warn(`[auth] Token verification rejected [${classified.kind}]: ${classified.safeSummary}`);
+
+    if (classified.kind === 'AUTH_CERT_FETCH_ERROR') {
+      return res.status(503).json({
+        code: 'AUTH_CERT_FETCH_ERROR',
+        error:
+          'Le service de vérification des certificats Google est momentanément indisponible. Réessayez dans un instant.',
+      });
     }
-    const profile = await getOrCreateProfile({
+
+    if (classified.kind === 'FIREBASE_PROJECT_MISMATCH') {
+      return res.status(401).json({
+        code: 'FIREBASE_PROJECT_MISMATCH',
+        expectedProject: allowedFirebaseAdminProjectIds[0] || '',
+        tokenProject: classified.tokenAudience || '',
+        error:
+          'Votre session provient d’un autre projet Firebase. Veuillez vous reconnecter.',
+      });
+    }
+
+    if (classified.kind === 'TOKEN_EXPIRED') {
+      return res.status(401).json({
+        code: 'TOKEN_EXPIRED',
+        error: 'Session expirée. Renouvellement ou reconnexion requise.',
+      });
+    }
+
+    if (classified.kind === 'TOKEN_REVOKED') {
+      return res.status(401).json({
+        code: 'TOKEN_REVOKED',
+        error: 'Votre session a été révoquée. Veuillez vous reconnecter.',
+      });
+    }
+
+    return res.status(401).json({
+      code: 'TOKEN_INVALID',
+      error: 'Session expirée ou jeton invalide. Reconnectez-vous.',
+    });
+  }
+
+  if (!decoded.email) {
+    return res.status(401).json({
+      code: 'EMAIL_MISSING',
+      error: 'Compte sans adresse e-mail vérifiable.',
+    });
+  }
+
+  // Step 2: Synchronize PostgreSQL profile (DB errors return 503/500, NEVER 401 invalid token)
+  let profile: ProfileRecord;
+  try {
+    profile = await getOrCreateProfile({
       uid: decoded.uid,
       email: decoded.email,
       emailVerified: decoded.email_verified === true,
       fullName: decoded.name || '',
       avatarUrl: decoded.picture || '',
     });
-
-    const accountStatus = (profile.accountStatus || 'active').toLowerCase();
-
-    // 1. Suspended accounts are strictly blocked on ALL authenticated routes.
-    if (accountStatus === 'suspended') {
-      logBlockedAccessAsync({
-        req,
-        profile,
-        action: 'auth.suspended_blocked',
-        summary: `Accès refusé (compte suspendu) : ${profile.email} sur ${req.method} ${req.path}`,
-      });
-      return res.status(403).json({
-        code: 'ACCOUNT_SUSPENDED',
+  } catch (dbError) {
+    const isTransient = isTransientSqlConnectionError(dbError);
+    console.error(
+      `[auth] Profile synchronization failed (${isTransient ? 'DATABASE_UNAVAILABLE' : 'PROFILE_SYNC_ERROR'})`
+    );
+    if (isTransient) {
+      return res.status(503).json({
+        code: 'DATABASE_UNAVAILABLE',
         error:
-          'Votre compte est actuellement suspendu. Veuillez contacter l’administration LUDO_CONSULTING.',
+          'La base de données démarre ou est momentanément indisponible. Réessayez dans quelques secondes.',
       });
     }
-
-    // 2. Restricted accounts may read their own dashboard/history (GET/HEAD) but cannot perform
-    // sensitive mutations (orders, payments, enrollments, uploads, live room writes, downloads).
-    const isReadMethod = req.method === 'GET' || req.method === 'HEAD';
-    const isRestrictedWrite = !isReadMethod && !RESTRICTED_SAFE_WRITE_PATHS.has(req.path);
-    const isRestrictedDownload =
-      req.path.startsWith('/api/downloads/') || req.path.startsWith('/api/live/rooms/');
-
-    if (accountStatus === 'restricted' && (isRestrictedWrite || isRestrictedDownload)) {
-      logBlockedAccessAsync({
-        req,
-        profile,
-        action: 'auth.restricted_blocked',
-        summary: `Action bloquée (compte restreint) : ${profile.email} sur ${req.method} ${req.path}`,
-      });
-      return res.status(403).json({
-        code: 'ACCOUNT_RESTRICTED',
-        error:
-          'Votre compte est en mode restreint (lecture seule). Cette opération nécessite une levée de restriction par l’administration.',
-      });
-    }
-
-    req.firebaseUser = decoded;
-    req.profile = profile;
-    touchLastLoginAsync(profile.id);
-    return next();
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (isAudienceMismatchError(error)) {
-      console.warn(`[auth] Rejected token from non-allowlisted Firebase project: ${message}`);
-      return res.status(401).json({
-        code: 'FIREBASE_PROJECT_MISMATCH',
-        error:
-          'Votre session provient d’un autre projet Firebase. Veuillez vous reconnecter.',
-      });
-    }
-    console.warn(`[auth] Token verification failed: ${message}`);
-    return res.status(401).json({ error: 'Session expirée ou jeton invalide. Reconnectez-vous.' });
+    return res.status(500).json({
+      code: 'PROFILE_SYNC_ERROR',
+      error: 'Erreur serveur lors de la synchronisation de votre profil utilisateur.',
+    });
   }
+
+  const accountStatus = (profile.accountStatus || 'active').toLowerCase();
+
+  // 1. Suspended accounts are strictly blocked on ALL authenticated routes.
+  if (accountStatus === 'suspended') {
+    logBlockedAccessAsync({
+      req,
+      profile,
+      action: 'auth.suspended_blocked',
+      summary: `Accès refusé (compte suspendu) : ${profile.email} sur ${req.method} ${req.path}`,
+    });
+    return res.status(403).json({
+      code: 'ACCOUNT_SUSPENDED',
+      error:
+        'Votre compte est actuellement suspendu. Veuillez contacter l’administration LUDO_CONSULTING.',
+    });
+  }
+
+  // 2. Restricted accounts may read their own dashboard/history (GET/HEAD) but cannot perform
+  // sensitive mutations (orders, payments, enrollments, uploads, live room writes, downloads).
+  const isReadMethod = req.method === 'GET' || req.method === 'HEAD';
+  const isRestrictedWrite = !isReadMethod && !RESTRICTED_SAFE_WRITE_PATHS.has(req.path);
+  const isRestrictedDownload =
+    req.path.startsWith('/api/downloads/') || req.path.startsWith('/api/live/rooms/');
+
+  if (accountStatus === 'restricted' && (isRestrictedWrite || isRestrictedDownload)) {
+    logBlockedAccessAsync({
+      req,
+      profile,
+      action: 'auth.restricted_blocked',
+      summary: `Action bloquée (compte restreint) : ${profile.email} sur ${req.method} ${req.path}`,
+    });
+    return res.status(403).json({
+      code: 'ACCOUNT_RESTRICTED',
+      error:
+        'Votre compte est en mode restreint (lecture seule). Cette opération nécessite une levée de restriction par l’administration.',
+    });
+  }
+
+  req.firebaseUser = decoded;
+  req.profile = profile;
+  touchLastLoginAsync(profile.id);
+  return next();
 };
 
 export const optionalAuth = async (req: AuthRequest, _res: Response, next: NextFunction) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return next();
-  }
-  const token = authHeader.slice('Bearer '.length).trim();
+  const token = extractBearerToken(req.headers.authorization);
   if (!token) return next();
 
   try {
