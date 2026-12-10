@@ -1,5 +1,5 @@
 import type { Express, Request, Response } from 'express';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, or } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   auditLogs,
@@ -15,10 +15,16 @@ import {
   orders,
   paymentBeneficiaries,
   payments,
+  paymentWebhookEvents,
   products,
   profiles,
   serviceRequests,
 } from '../db/schema.ts';
+import {
+  getSasPayConfig,
+  reconcileSasPayPaymentRecord,
+  SasPayApiError,
+} from '../lib/payments/saspayClient.ts';
 import { requireAuth, requireRole, type AuthRequest } from '../middleware/auth.ts';
 import {
   calculateServerFee,
@@ -461,12 +467,22 @@ export function registerAdminFintechRoutes(app: Express): void {
         periodPaid.length > 0
           ? periodPaid
           : enrichedTx.filter((t) => inRange(t.createdAt, start, end));
-      const mmRows = scopeTx.filter(
-        (t) => t.paymentMethod === 'airtel_money' || t.paymentMethod === 'moov_money'
+      const saspayRows = scopeTx.filter(
+        (t) => t.paymentMethod === 'saspay' || t.provider === 'saspay'
       );
-      const bankRows = scopeTx.filter((t) => t.paymentMethod === 'bank_transfer');
+      const mmRows = scopeTx.filter(
+        (t) =>
+          (t.paymentMethod === 'airtel_money' || t.paymentMethod === 'moov_money') &&
+          t.provider !== 'saspay'
+      );
+      const bankRows = scopeTx.filter(
+        (t) => t.paymentMethod === 'bank_transfer' && t.provider !== 'saspay'
+      );
       const otherRows = scopeTx.filter(
-        (t) => !['airtel_money', 'moov_money', 'bank_transfer'].includes(t.paymentMethod)
+        (t) =>
+          t.paymentMethod !== 'saspay' &&
+          t.provider !== 'saspay' &&
+          !['airtel_money', 'moov_money', 'bank_transfer'].includes(t.paymentMethod)
       );
       const sumAmt = (rows: typeof scopeTx) => rows.reduce((s, r) => s + r.amount, 0);
       const denomAmt = sumAmt(scopeTx);
@@ -486,6 +502,18 @@ export function registerAdminFintechRoutes(app: Express): void {
           percent: pct(mmRows),
           color: '#2563EB',
         },
+        ...(saspayRows.length > 0
+          ? [
+              {
+                key: 'saspay',
+                label: 'SasPay (En ligne)',
+                amountXaf: sumAmt(saspayRows),
+                count: saspayRows.length,
+                percent: pct(saspayRows),
+                color: '#10B981',
+              },
+            ]
+          : []),
         {
           key: 'bank_transfer',
           label: 'Virement bancaire',
@@ -504,7 +532,8 @@ export function registerAdminFintechRoutes(app: Express): void {
         },
       ];
 
-      // Truthful configured payment method matrix (Airtel, Moov, Virement, Visa/Mastercard, PayPal)
+      // Truthful configured payment method matrix (Airtel, Moov, Virement, Visa/Mastercard, PayPal, SasPay)
+      const saspayConfig = getSasPayConfig();
       const findBen = (predicate: (b: (typeof allBeneficiaries)[number]) => boolean) =>
         allBeneficiaries.filter((b) => b.isActive && predicate(b));
       const airtelBens = findBen(
@@ -533,6 +562,26 @@ export function registerAdminFintechRoutes(app: Express): void {
       const cardTx = scopeTx.filter((t) => t.paymentMethod === 'bank_card');
 
       const configuredPaymentMethods = [
+        {
+          key: 'saspay' as const,
+          label: 'SasPay (Mobile Money & Carte)',
+          configured: saspayConfig.configured,
+          verified: saspayConfig.configured && saspayConfig.webhookConfigured,
+          provisional: saspayConfig.configured && saspayConfig.environment === 'sandbox',
+          statusLabel: saspayConfig.configured
+            ? saspayConfig.environment === 'live'
+              ? saspayConfig.webhookConfigured
+                ? 'Live opérationnel'
+                : 'Live (webhook à configurer)'
+              : saspayConfig.webhookConfigured
+                ? 'Sandbox actif'
+                : 'Sandbox (webhook à configurer)'
+            : 'Non configuré',
+          amountXaf: sumAmt(saspayRows),
+          count: saspayRows.length,
+          percent: pct(saspayRows),
+          color: '#10B981',
+        },
         {
           key: 'airtel_money' as const,
           label: 'Airtel Money',
@@ -881,6 +930,111 @@ export function registerAdminFintechRoutes(app: Express): void {
       return res.status(500).json({ error: 'Impossible de charger les transactions.' });
     }
   });
+
+  app.post(
+    '/api/admin/payments/:id/saspay/sync',
+    ...adminOnly,
+    async (req: AuthRequest, res: Response) => {
+      const id = parseId(req);
+      if (!id) return res.status(400).json({ error: 'Identifiant invalide.' });
+
+      try {
+        const [payment] = await db.select().from(payments).where(eq(payments.id, id)).limit(1);
+        if (!payment) return res.status(404).json({ error: 'Paiement introuvable.' });
+
+        const saspayCfg = getSasPayConfig();
+        if (!saspayCfg.configured) {
+          return res.status(503).json({
+            code: 'SASPAY_NOT_CONFIGURED',
+            error:
+              'Passerelle SasPay non configurée sur le serveur (SASPAY_SECRET_KEY manquante).',
+          });
+        }
+
+        const result = await reconcileSasPayPaymentRecord({
+          payment,
+          source: 'admin_sync',
+          actorProfileId: req.profile!.id,
+        });
+
+        const allEnriched = await loadEnrichedTransactions();
+        const enriched = allEnriched.find((t) => t.id === result.payment.id) || result.payment;
+
+        return res.json({
+          payment: enriched,
+          changed: result.changed,
+          previousStatus: result.previousStatus,
+          status: result.nextStatus,
+          providerStatusRaw: result.providerStatusRaw,
+          providerReference: result.providerReference,
+          message: result.changed
+            ? `Statut synchronisé avec SasPay : ${result.previousStatus} → ${result.nextStatus} (${result.providerStatusRaw}).`
+            : `Statut SasPay vérifié (${result.providerStatusRaw}) : aucun changement requis.`,
+        });
+      } catch (error) {
+        if (error instanceof SasPayApiError) {
+          return res.status(error.statusCode).json({
+            code: error.providerCode,
+            error: error.message,
+          });
+        }
+        console.error('POST /api/admin/payments/:id/saspay/sync error:', error);
+        return res.status(500).json({
+          error: 'Impossible de synchroniser cette transaction avec SasPay.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/admin/payments/:id/webhooks',
+    ...adminOnly,
+    async (req: AuthRequest, res: Response) => {
+      const id = parseId(req);
+      if (!id) return res.status(400).json({ error: 'Identifiant invalide.' });
+
+      try {
+        const [payment] = await db.select().from(payments).where(eq(payments.id, id)).limit(1);
+        if (!payment) return res.status(404).json({ error: 'Paiement introuvable.' });
+
+        const matchRefs = [
+          payment.transactionReference,
+          payment.providerReference,
+          payment.providerCheckoutId,
+        ].filter((v): v is string => Boolean(v && v.trim()));
+
+        const rows = await db
+          .select({
+            id: paymentWebhookEvents.id,
+            provider: paymentWebhookEvents.provider,
+            eventType: paymentWebhookEvents.eventType,
+            providerReference: paymentWebhookEvents.providerReference,
+            signatureValid: paymentWebhookEvents.signatureValid,
+            processingStatus: paymentWebhookEvents.processingStatus,
+            errorMessage: paymentWebhookEvents.errorMessage,
+            webhookTimestamp: paymentWebhookEvents.webhookTimestamp,
+            receivedAt: paymentWebhookEvents.receivedAt,
+            processedAt: paymentWebhookEvents.processedAt,
+          })
+          .from(paymentWebhookEvents)
+          .where(
+            matchRefs.length > 0
+              ? or(
+                  eq(paymentWebhookEvents.paymentId, payment.id),
+                  inArray(paymentWebhookEvents.providerReference, matchRefs)
+                )
+              : eq(paymentWebhookEvents.paymentId, payment.id)
+          )
+          .orderBy(desc(paymentWebhookEvents.receivedAt))
+          .limit(20);
+
+        return res.json(rows);
+      } catch (error) {
+        console.error('GET /api/admin/payments/:id/webhooks error:', error);
+        return res.status(500).json({ error: 'Impossible de charger les webhooks associés.' });
+      }
+    }
+  );
 
   // =========================================================================
   // 4. PAYMENT BENEFICIARIES (CONFIGURATION DES MOYENS DE PAIEMENT)

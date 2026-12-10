@@ -139,7 +139,7 @@ export function CheckoutPage() {
     try {
       const res = await apiFetch<{
         order: { orderNumber: string };
-        payment: { transactionReference: string };
+        payment: { id: number; transactionReference: string };
       }>('/api/orders', {
         method: 'POST',
         requireAuth: true,
@@ -152,6 +152,35 @@ export function CheckoutPage() {
       });
 
       clearCart();
+
+      if (paymentMethod === 'saspay') {
+        try {
+          const checkoutRes = await apiFetch<{ checkoutUrl: string }>(
+            `/api/payments/${res.payment.id}/saspay/checkout`,
+            {
+              method: 'POST',
+              requireAuth: true,
+              body: JSON.stringify({}),
+            }
+          );
+          if (checkoutRes.checkoutUrl) {
+            window.location.assign(checkoutRes.checkoutUrl);
+            return;
+          }
+        } catch (sasErr) {
+          showToast(
+            sasErr instanceof Error
+              ? sasErr.message
+              : lang === 'fr'
+                ? 'Commande créée, mais la redirection SasPay a échoué. Reprenez depuis le suivi.'
+                : 'Order created, but SasPay redirect failed. Continue from tracking.',
+            'error'
+          );
+          navigate(`/commande/${encodeURIComponent(res.payment.transactionReference)}`);
+          return;
+        }
+      }
+
       showToast(
         lang === 'fr'
           ? `Commande ${res.order.orderNumber} créée. Finalisez votre règlement avec la réf. ${res.payment.transactionReference}.`
@@ -415,6 +444,7 @@ export function CheckoutPage() {
                   onSelect={handleSelectMethod}
                   lang={lang}
                   disabled={submitting}
+                  saspayConfig={config?.saspay}
                 />
               </motion.section>
 
@@ -437,6 +467,7 @@ export function CheckoutPage() {
                   onSelectBeneficiary={(id) => setSelectedBeneficiaryId(id)}
                   onSwitchMethod={handleSelectMethod}
                   notices={config?.notices}
+                  saspayConfig={config?.saspay}
                   lang={lang}
                   onToast={showToast}
                 />
@@ -575,13 +606,21 @@ export function CheckoutPage() {
                   >
                     <span>
                       {submitting
-                        ? lang === 'fr'
-                          ? 'Création de la commande...'
-                          : 'Creating order...'
-                        : profile
+                        ? paymentMethod === 'saspay'
                           ? lang === 'fr'
-                            ? 'Confirmer & passer au règlement'
-                            : 'Confirm & proceed to payment'
+                            ? 'Redirection vers SasPay...'
+                            : 'Redirecting to SasPay...'
+                          : lang === 'fr'
+                            ? 'Création de la commande...'
+                            : 'Creating order...'
+                        : profile
+                          ? paymentMethod === 'saspay'
+                            ? lang === 'fr'
+                              ? 'Confirmer & payer avec SasPay'
+                              : 'Confirm & pay with SasPay'
+                            : lang === 'fr'
+                              ? 'Confirmer & passer au règlement'
+                              : 'Confirm & proceed to payment'
                           : lang === 'fr'
                             ? 'Se connecter & passer au règlement'
                             : 'Sign in & proceed to payment'}
@@ -590,9 +629,13 @@ export function CheckoutPage() {
                   </button>
 
                   <p className="text-[11px] text-slate-500 leading-relaxed text-center">
-                    {lang === 'fr'
-                      ? 'Votre référence unique de paiement sera générée à l’étape suivante. Aucun débit automatique.'
-                      : 'Your unique payment reference is generated on the next screen. No automatic charge.'}
+                    {paymentMethod === 'saspay'
+                      ? lang === 'fr'
+                        ? 'Vous serez redirigé vers la page sécurisée SasPay pour effectuer votre règlement.'
+                        : 'You will be redirected to SasPay secure hosted checkout.'
+                      : lang === 'fr'
+                        ? 'Votre référence unique de paiement sera générée à l’étape suivante. Aucun débit automatique.'
+                        : 'Your unique payment reference is generated on the next screen. No automatic charge.'}
                   </p>
                 </div>
               </div>
@@ -600,9 +643,13 @@ export function CheckoutPage() {
               <div className="bg-white border border-slate-200 rounded-2xl p-4 flex items-start gap-3 text-xs text-slate-600">
                 <ShieldCheck className="w-4 h-4 text-[#C5A059] shrink-0 mt-0.5" />
                 <p className="leading-relaxed">
-                  {lang === 'fr'
-                    ? 'Tous les montants et frais (5 % à 10 % selon la règle active) sont vérifiés côté serveur avant enregistrement. Validation comptable manuelle obligatoire avant déblocage.'
-                    : 'All prices and service fees are verified server-side. Manual finance review protects every transaction.'}
+                  {paymentMethod === 'saspay'
+                    ? lang === 'fr'
+                      ? 'Tous les montants et frais sont calculés côté serveur. Confirmation sécurisée par webhook HMAC et vérification API SasPay.'
+                      : 'All totals and fees are calculated server-side. Confirmed via signed webhook and SasPay API.'
+                    : lang === 'fr'
+                      ? 'Tous les montants et frais (5 % à 10 % selon la règle active) sont vérifiés côté serveur avant enregistrement. Validation comptable manuelle obligatoire avant déblocage.'
+                      : 'All prices and service fees are verified server-side. Manual finance review protects every transaction.'}
                 </p>
               </div>
             </aside>

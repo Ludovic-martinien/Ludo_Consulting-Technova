@@ -87,7 +87,7 @@ export function toNormalizedPaymentStatus(status: string | null | undefined): No
 export function mapProviderStatusToDb(raw: unknown): DbPaymentStatus | null {
   if (typeof raw !== 'string') return null;
   const s = raw.trim().toLowerCase();
-  if (['paid', 'success', 'succeeded', 'completed', 'transaction.success'].includes(s)) return 'paid';
+  if (['paid', 'success', 'successful', 'succeeded', 'completed', 'transaction.success'].includes(s)) return 'paid';
   if (['processing', 'in_progress', 'awaiting_otp', 'otp_required'].includes(s)) return 'processing';
   if (['pending', 'created', 'open', 'initiated', 'transaction.pending'].includes(s)) return 'pending';
   if (['failed', 'error', 'declined', 'insufficient_balance', 'transaction.failed'].includes(s))

@@ -343,8 +343,13 @@ export function ClientSpacePage() {
           <div className="p-4 bg-white border border-red-200 rounded-lg text-sm text-red-700">{error}</div>
         )}
 
-        {/* Manual payment instructions notice when user has pending payments */}
-        {(data?.payments || []).some((p) => p.paymentStatus === 'pending' || p.paymentStatus === 'processing') && (
+        {/* Manual payment instructions notice when user has pending manual payments */}
+        {(data?.payments || []).some(
+          (p) =>
+            p.paymentMethod !== 'saspay' &&
+            p.provider !== 'saspay' &&
+            (p.paymentStatus === 'pending' || p.paymentStatus === 'processing')
+        ) && (
           <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
             <div className="flex items-center gap-2 text-sm font-bold text-[#0B132B]">
               <ShieldCheck className="w-4 h-4 text-[#C5A059]" />
@@ -446,13 +451,18 @@ export function ClientSpacePage() {
                                     }
                                     className="inline-flex items-center h-9 px-3.5 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg cursor-pointer"
                                   >
-                                    {enr.payment.paymentStatus === 'processing'
+                                    {enr.payment.paymentMethod === 'saspay' ||
+                                    enr.payment.provider === 'saspay'
                                       ? lang === 'fr'
-                                        ? 'Suivre la vérification'
-                                        : 'Track verification'
-                                      : lang === 'fr'
-                                        ? 'Payer / Joindre reçu'
-                                        : 'Pay / Upload receipt'}
+                                        ? 'Finaliser via SasPay'
+                                        : 'Complete via SasPay'
+                                      : enr.payment.paymentStatus === 'processing'
+                                        ? lang === 'fr'
+                                          ? 'Suivre la vérification'
+                                          : 'Track verification'
+                                        : lang === 'fr'
+                                          ? 'Payer / Joindre reçu'
+                                          : 'Pay / Upload receipt'}
                                   </button>
                                 ) : (
                                   <button
@@ -677,21 +687,29 @@ export function ClientSpacePage() {
                                       }
                                       className="inline-flex items-center h-9 px-3.5 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg cursor-pointer"
                                     >
-                                      {order.payment.paymentStatus === 'processing'
+                                      {order.payment.paymentMethod === 'saspay' ||
+                                      order.payment.provider === 'saspay'
                                         ? lang === 'fr'
-                                          ? 'Suivre le paiement'
-                                          : 'Track payment'
-                                        : lang === 'fr'
-                                          ? 'Payer / Joindre reçu'
-                                          : 'Pay / Upload proof'}
+                                          ? 'Finaliser via SasPay'
+                                          : 'Complete via SasPay'
+                                        : order.payment.paymentStatus === 'processing'
+                                          ? lang === 'fr'
+                                            ? 'Suivre le paiement'
+                                            : 'Track payment'
+                                          : lang === 'fr'
+                                            ? 'Payer / Joindre reçu'
+                                            : 'Pay / Upload proof'}
                                     </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => openProofForm(order.payment!)}
-                                      className="inline-flex items-center h-9 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
-                                    >
-                                      {lang === 'fr' ? 'Réf. rapide' : 'Quick ref.'}
-                                    </button>
+                                    {order.payment.paymentMethod !== 'saspay' &&
+                                      order.payment.provider !== 'saspay' && (
+                                        <button
+                                          type="button"
+                                          onClick={() => openProofForm(order.payment!)}
+                                          className="inline-flex items-center h-9 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+                                        >
+                                          {lang === 'fr' ? 'Réf. rapide' : 'Quick ref.'}
+                                        </button>
+                                      )}
                                   </>
                                 ) : (
                                   <button

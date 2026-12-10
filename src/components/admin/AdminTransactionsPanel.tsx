@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowDownUp,
@@ -9,9 +9,12 @@ import {
   Eye,
   FileCheck2,
   Paperclip,
+  RefreshCw,
   RotateCcw,
   Search,
   ShieldAlert,
+  ShieldCheck,
+  Webhook,
   X,
   XCircle,
 } from 'lucide-react';
@@ -20,6 +23,19 @@ import { formatDateTime, formatXaf, paymentMethodLabel } from '../../lib/format'
 import type { AdminTransactionRecord, PaymentBeneficiary } from '../../types/platform';
 import { AuthenticatedProofActions } from '../checkout/ProofUploader';
 import { statusChipClasses } from './AdminOverviewView';
+
+interface SasPayWebhookLog {
+  id: number;
+  provider: string;
+  eventType: string;
+  providerReference: string | null;
+  signatureValid: boolean;
+  processingStatus: string;
+  errorMessage: string | null;
+  webhookTimestamp: string | null;
+  receivedAt: string;
+  processedAt: string | null;
+}
 
 interface AdminTransactionsPanelProps {
   transactions: AdminTransactionRecord[];
@@ -61,6 +77,43 @@ export function AdminTransactionsPanel({
   const [selectedBenId, setSelectedBenId] = useState<string>('');
   const [bankVerified, setBankVerified] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [saspaySyncing, setSaspaySyncing] = useState(false);
+  const [webhooksLoading, setWebhooksLoading] = useState(false);
+  const [saspayWebhooks, setSaspayWebhooks] = useState<SasPayWebhookLog[]>([]);
+
+  const loadWebhooks = useCallback(
+    async (paymentId: number) => {
+      setWebhooksLoading(true);
+      try {
+        const rows = await apiFetch<SasPayWebhookLog[]>(`/api/admin/payments/${paymentId}/webhooks`, {
+          requireAuth: true,
+        });
+        setSaspayWebhooks(Array.isArray(rows) ? rows : []);
+      } catch {
+        setSaspayWebhooks([]);
+      } finally {
+        setWebhooksLoading(false);
+      }
+    },
+    [apiFetch]
+  );
+
+  useEffect(() => {
+    if (!activeTx) {
+      setSaspayWebhooks([]);
+      return;
+    }
+    setAdminNote(activeTx.adminNote || '');
+    setSelectedBenId(activeTx.beneficiaryId ? String(activeTx.beneficiaryId) : '');
+    setBankVerified(Boolean(activeTx.verifiedByBankCheck));
+
+    const isSasPay = activeTx.provider === 'saspay' || activeTx.paymentMethod === 'saspay';
+    if (isSasPay) {
+      void loadWebhooks(activeTx.id);
+    } else {
+      setSaspayWebhooks([]);
+    }
+  }, [activeTx?.id, activeTx?.provider, activeTx?.paymentMethod, loadWebhooks]);
 
   const openModal = (tx: AdminTransactionRecord) => {
     setSelectedTx(tx);
@@ -72,7 +125,33 @@ export function AdminTransactionsPanel({
   const closeModal = () => {
     setSelectedTx(null);
     setBankVerified(false);
+    setSaspayWebhooks([]);
     onClearExternalSelected?.();
+  };
+
+  const handleSasPaySync = async (tx: AdminTransactionRecord) => {
+    setSaspaySyncing(true);
+    try {
+      const res = await apiFetch<{
+        payment?: AdminTransactionRecord;
+        message?: string;
+      }>(`/api/admin/payments/${tx.id}/saspay/sync`, {
+        method: 'POST',
+        requireAuth: true,
+      });
+      if (res.payment) {
+        setSelectedTx(res.payment);
+      }
+      await Promise.all([onRefresh(), loadWebhooks(tx.id)]);
+      showToast(res.message || 'Synchronisation SasPay effectuée.', 'success');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Erreur lors de la synchronisation SasPay.',
+        'error'
+      );
+    } finally {
+      setSaspaySyncing(false);
+    }
   };
 
   const filtered = useMemo(() => {
@@ -98,6 +177,10 @@ export function AdminTransactionsPanel({
           t.orderNumber,
           t.enrollmentNumber,
           t.clientProofReference,
+          t.provider,
+          t.providerCheckoutId,
+          t.providerReference,
+          t.providerStatusRaw,
           t.userName,
           t.userEmail,
           t.itemLabel,
@@ -349,6 +432,7 @@ export function AdminTransactionsPanel({
             className="h-9 px-2.5 text-xs border border-slate-300 rounded-lg bg-white"
           >
             <option value="all">Tous moyens</option>
+            <option value="saspay">SasPay (en ligne)</option>
             <option value="airtel_money">Airtel Money</option>
             <option value="moov_money">Moov Money</option>
             <option value="bank_transfer">Virement bancaire</option>
@@ -487,10 +571,23 @@ export function AdminTransactionsPanel({
                         {formatXaf(tx.amount, 'fr')}
                       </td>
                       <td className="py-3 px-3 text-slate-600 whitespace-nowrap">
-                        {paymentMethodLabel(tx.paymentMethod, 'fr').replace(' (manuel)', '')}
+                        {tx.provider === 'saspay' || tx.paymentMethod === 'saspay' ? (
+                          <span className="inline-flex items-center gap-1 font-medium text-[#1D4ED8]">
+                            SasPay
+                            {tx.providerEnvironment && tx.providerEnvironment !== 'manual' && (
+                              <span className="text-[10px] uppercase px-1.5 py-0.2 rounded bg-blue-50 border border-blue-200 text-blue-700">
+                                {tx.providerEnvironment}
+                              </span>
+                            )}
+                          </span>
+                        ) : (
+                          paymentMethodLabel(tx.paymentMethod, 'fr').replace(' (manuel)', '')
+                        )}
                       </td>
                       <td className="py-3 px-3 text-slate-600 max-w-[130px] truncate" title={tx.beneficiaryLabel || ''}>
-                        {tx.beneficiaryLabel || 'Non assigné'}
+                        {tx.provider === 'saspay' || tx.paymentMethod === 'saspay'
+                          ? 'Passerelle SasPay'
+                          : tx.beneficiaryLabel || 'Non assigné'}
                       </td>
                       <td className="py-3 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap tabular-nums">
                         {formatDateTime(tx.paidAt || tx.createdAt, 'fr')}
@@ -500,6 +597,10 @@ export function AdminTransactionsPanel({
                           {tx.clientProofReference ? (
                             <span className="px-2 py-0.5 rounded bg-slate-100 text-[#0B132B] font-semibold">
                               {tx.clientProofReference}
+                            </span>
+                          ) : tx.provider === 'saspay' || tx.paymentMethod === 'saspay' ? (
+                            <span className="text-blue-700 font-sans font-medium">
+                              {tx.providerStatusRaw || 'API / Webhook'}
                             </span>
                           ) : (
                             <span className="text-slate-400">Aucun</span>
@@ -704,146 +805,300 @@ export function AdminTransactionsPanel({
                   </div>
                 </div>
 
-                {/* Client proof & compliance rule */}
-                <div className="rounded-xl border border-slate-200 p-4 space-y-2 text-xs bg-white">
-                  <p className="font-semibold text-[#0B1537]">Justificatif transmis par le client</p>
-                  <p>
-                    Référence opérateur / transfert :{' '}
-                    <span className="font-mono font-bold text-[#0B1537]">
-                      {activeTx.clientProofReference || 'Aucune référence soumise'}
-                    </span>
-                  </p>
-                  {activeTx.clientProofNote && (
-                    <p className="text-slate-600">Note client : « {activeTx.clientProofNote} »</p>
-                  )}
-                  {activeTx.proofFileUrl && (
-                    <div className="pt-2">
-                      <AuthenticatedProofActions
-                        paymentId={activeTx.id}
-                        fileName={activeTx.proofOriginalName}
-                        mimeType={activeTx.proofMimeType}
-                        sizeBytes={activeTx.proofSizeBytes}
-                        lang="fr"
-                        onError={(msg) => showToast(msg, 'error')}
-                      />
-                    </div>
-                  )}
-                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200/80 rounded-lg px-3 py-2 mt-2">
-                    <strong>Règle de conformité :</strong> une simple capture d’écran ne constitue
-                    jamais une preuve suffisante de paiement. Confirmez la réception effective sur
-                    votre SMS opérateur ou relevé bancaire.
-                  </p>
-                </div>
+                {/* SasPay Gateway & Webhook Audit Panel OR Manual Proof Panel */}
+                {(() => {
+                  const isSasPayTx =
+                    activeTx.provider === 'saspay' || activeTx.paymentMethod === 'saspay';
+                  return (
+                    <>
+                      {isSasPayTx && (
+                        <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 space-y-3 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <ShieldCheck className="w-4 h-4 text-[#2563EB]" />
+                              <span className="font-semibold text-[#0B1537]">
+                                Passerelle SasPay &amp; Webhooks
+                              </span>
+                              {activeTx.providerEnvironment && (
+                                <span className="uppercase px-2 py-0.5 rounded bg-white border border-blue-200 text-[10px] font-bold text-[#1D4ED8]">
+                                  {activeTx.providerEnvironment}
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              disabled={saspaySyncing}
+                              onClick={() => void handleSasPaySync(activeTx)}
+                              className="h-8 px-3 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                            >
+                              <RefreshCw
+                                className={`w-3.5 h-3.5 ${saspaySyncing ? 'animate-spin' : ''}`}
+                              />
+                              {saspaySyncing ? 'Synchronisation...' : 'Synchroniser avec SasPay'}
+                            </button>
+                          </div>
 
-                {/* Beneficiary assignment + admin comment */}
-                <div className="space-y-3 text-xs">
-                  <div>
-                    <label className="block font-semibold text-[#0B1537] mb-1">
-                      Compte bénéficiaire de réception
-                    </label>
-                    <select
-                      value={selectedBenId}
-                      onChange={(e) => setSelectedBenId(e.target.value)}
-                      className="w-full h-9 px-3 border border-slate-200 rounded-xl bg-[#F5F7FB] focus:bg-white focus:border-[#2563EB] outline-none"
-                    >
-                      <option value="">Non assigné / inchangé</option>
-                      {beneficiaries.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.code} — {b.operatorName} ({b.receptionNumber || 'sans n°'})
-                          {b.accountKind === 'personal_provisional'
-                            ? ' [Provisoire]'
-                            : ' [Officiel]'}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-white rounded-lg border border-blue-100 p-3">
+                            <div>
+                              <span className="text-[11px] text-slate-500 block">
+                                Checkout Session ID
+                              </span>
+                              <span className="font-mono font-semibold text-[#0B1537] break-all">
+                                {activeTx.providerCheckoutId || 'Non généré'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-[11px] text-slate-500 block">
+                                Référence transaction SasPay
+                              </span>
+                              <span className="font-mono font-semibold text-[#0B1537] break-all">
+                                {activeTx.providerReference || 'En attente'}
+                              </span>
+                            </div>
+                            <div className="sm:col-span-2">
+                              <span className="text-[11px] text-slate-500 block">
+                                Dernier statut brut prestataire
+                              </span>
+                              <span className="font-mono text-[#1D4ED8] font-semibold">
+                                {activeTx.providerStatusRaw || 'Aucun retour enregistré'}
+                              </span>
+                            </div>
+                          </div>
 
-                  <div>
-                    <label className="block font-semibold text-[#0B1537] mb-1">
-                      Commentaire administratif (journalisé dans l’audit)
-                    </label>
-                    <textarea
-                      rows={2}
-                      placeholder="Ex. SMS opérateur vérifié, montant exact reçu..."
-                      value={adminNote}
-                      onChange={(e) => setAdminNote(e.target.value)}
-                      className="w-full p-2.5 border border-slate-200 rounded-xl bg-[#F5F7FB] focus:bg-white focus:border-[#2563EB] outline-none"
-                    />
-                  </div>
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between">
+                              <span className="inline-flex items-center gap-1.5 font-semibold text-[#0B1537]">
+                                <Webhook className="w-3.5 h-3.5 text-slate-500" />
+                                Événements Webhook reçus ({saspayWebhooks.length})
+                              </span>
+                              {webhooksLoading && (
+                                <span className="text-[11px] text-slate-500">Chargement...</span>
+                              )}
+                            </div>
 
-                  {activeTx.paymentStatus !== 'paid' && (
-                    <label className="flex items-start gap-2.5 p-3.5 rounded-xl bg-emerald-50/75 border border-emerald-200 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={bankVerified}
-                        onChange={(e) => setBankVerified(e.target.checked)}
-                        className="mt-0.5 rounded border-emerald-400"
-                      />
-                      <span className="text-emerald-950 leading-snug">
-                        Je certifie avoir <strong>vérifié l’encaissement effectif</strong> de{' '}
-                        <strong>{formatXaf(activeTx.amount, 'fr')}</strong> sur le compte de
-                        réception avant de confirmer ce paiement côté serveur.
-                      </span>
-                    </label>
-                  )}
-                </div>
+                            {saspayWebhooks.length === 0 ? (
+                              <p className="text-[11px] text-slate-500 bg-white border border-slate-200/80 rounded-lg px-3 py-2">
+                                Aucun événement webhook associé à cette transaction pour le moment.
+                              </p>
+                            ) : (
+                              <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                                {saspayWebhooks.map((wh) => (
+                                  <div
+                                    key={wh.id}
+                                    className="bg-white border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                                  >
+                                    <div>
+                                      <span className="font-mono font-semibold text-[#0B1537]">
+                                        {wh.eventType}
+                                      </span>
+                                      <span className="text-slate-400 mx-1.5">·</span>
+                                      <span className="text-slate-500">
+                                        {formatDateTime(wh.receivedAt, 'fr')}
+                                      </span>
+                                      {wh.errorMessage && (
+                                        <p className="text-red-600 mt-0.5">{wh.errorMessage}</p>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded font-semibold ${
+                                          wh.signatureValid
+                                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                            : 'bg-red-50 text-red-700 border border-red-200'
+                                        }`}
+                                      >
+                                        {wh.signatureValid ? 'HMAC OK' : 'Signature invalide'}
+                                      </span>
+                                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">
+                                        {wh.processingStatus}
+                                      </span>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
 
-                {/* Action buttons */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-4 border-t border-slate-200">
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadReceipt(activeTx)}
-                      className="h-9 px-3 rounded-xl border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      Reçu
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleDecision(activeTx, 'note_only')}
-                      className="h-9 px-3 rounded-xl border border-slate-200 text-xs font-medium text-[#0B1537] hover:bg-slate-50 cursor-pointer"
-                    >
-                      Enregistrer note
-                    </button>
-                  </div>
+                          <p className="text-[11px] text-blue-950 bg-blue-100/70 border border-blue-200 rounded-lg px-3 py-2 leading-relaxed">
+                            <strong>Sécurité passerelle :</strong> la confirmation manuelle est
+                            verrouillée pour SasPay. Seule la vérification API directe ou un webhook
+                            signé HMAC-SHA256 peut confirmer ce paiement.
+                          </p>
+                        </div>
+                      )}
 
-                  <div className="flex flex-wrap gap-2">
-                    {activeTx.paymentStatus !== 'failed' && activeTx.paymentStatus !== 'paid' && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleDecision(activeTx, 'failed')}
-                        className="h-9 px-3.5 rounded-xl bg-[#EF4444] hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-                      >
-                        <XCircle className="w-3.5 h-3.5" />
-                        Refuser
-                      </button>
-                    )}
-                    {activeTx.paymentStatus === 'paid' && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleDecision(activeTx, 'refunded')}
-                        className="h-9 px-3.5 rounded-xl bg-violet-700 hover:bg-violet-800 text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                      >
-                        Rembourser
-                      </button>
-                    )}
-                    {activeTx.paymentStatus !== 'paid' && (
-                      <button
-                        type="button"
-                        disabled={busy || !bankVerified}
-                        onClick={() => void handleDecision(activeTx, 'paid')}
-                        className="h-9 px-4 rounded-xl bg-[#10B981] hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-45 cursor-pointer"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        Confirmer
-                      </button>
-                    )}
-                  </div>
-                </div>
+                      {(!isSasPayTx || activeTx.clientProofReference || activeTx.proofFileUrl) && (
+                        <div className="rounded-xl border border-slate-200 p-4 space-y-2 text-xs bg-white">
+                          <p className="font-semibold text-[#0B1537]">
+                            Justificatif transmis par le client
+                          </p>
+                          <p>
+                            Référence opérateur / transfert :{' '}
+                            <span className="font-mono font-bold text-[#0B1537]">
+                              {activeTx.clientProofReference || 'Aucune référence soumise'}
+                            </span>
+                          </p>
+                          {activeTx.clientProofNote && (
+                            <p className="text-slate-600">
+                              Note client : « {activeTx.clientProofNote} »
+                            </p>
+                          )}
+                          {activeTx.proofFileUrl && (
+                            <div className="pt-2">
+                              <AuthenticatedProofActions
+                                paymentId={activeTx.id}
+                                fileName={activeTx.proofOriginalName}
+                                mimeType={activeTx.proofMimeType}
+                                sizeBytes={activeTx.proofSizeBytes}
+                                lang="fr"
+                                onError={(msg) => showToast(msg, 'error')}
+                              />
+                            </div>
+                          )}
+                          <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200/80 rounded-lg px-3 py-2 mt-2">
+                            <strong>Règle de conformité :</strong> une simple capture d’écran ne
+                            constitue jamais une preuve suffisante de paiement. Confirmez la
+                            réception effective sur votre SMS opérateur ou relevé bancaire.
+                          </p>
+                        </div>
+                      )}
+
+                      {/* Beneficiary assignment + admin comment */}
+                      <div className="space-y-3 text-xs">
+                        {!isSasPayTx && (
+                          <div>
+                            <label className="block font-semibold text-[#0B1537] mb-1">
+                              Compte bénéficiaire de réception
+                            </label>
+                            <select
+                              value={selectedBenId}
+                              onChange={(e) => setSelectedBenId(e.target.value)}
+                              className="w-full h-9 px-3 border border-slate-200 rounded-xl bg-[#F5F7FB] focus:bg-white focus:border-[#2563EB] outline-none"
+                            >
+                              <option value="">Non assigné / inchangé</option>
+                              {beneficiaries.map((b) => (
+                                <option key={b.id} value={b.id}>
+                                  {b.code} — {b.operatorName} ({b.receptionNumber || 'sans n°'})
+                                  {b.accountKind === 'personal_provisional'
+                                    ? ' [Provisoire]'
+                                    : ' [Officiel]'}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+
+                        <div>
+                          <label className="block font-semibold text-[#0B1537] mb-1">
+                            Commentaire administratif (journalisé dans l’audit)
+                          </label>
+                          <textarea
+                            rows={2}
+                            placeholder={
+                              isSasPayTx
+                                ? 'Ex. Vérification SasPay effectuée, commentaire interne...'
+                                : 'Ex. SMS opérateur vérifié, montant exact reçu...'
+                            }
+                            value={adminNote}
+                            onChange={(e) => setAdminNote(e.target.value)}
+                            className="w-full p-2.5 border border-slate-200 rounded-xl bg-[#F5F7FB] focus:bg-white focus:border-[#2563EB] outline-none"
+                          />
+                        </div>
+
+                        {!isSasPayTx && activeTx.paymentStatus !== 'paid' && (
+                          <label className="flex items-start gap-2.5 p-3.5 rounded-xl bg-emerald-50/75 border border-emerald-200 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={bankVerified}
+                              onChange={(e) => setBankVerified(e.target.checked)}
+                              className="mt-0.5 rounded border-emerald-400"
+                            />
+                            <span className="text-emerald-950 leading-snug">
+                              Je certifie avoir <strong>vérifié l’encaissement effectif</strong> de{' '}
+                              <strong>{formatXaf(activeTx.amount, 'fr')}</strong> sur le compte de
+                              réception avant de confirmer ce paiement côté serveur.
+                            </span>
+                          </label>
+                        )}
+                      </div>
+
+                      {/* Action buttons */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-4 border-t border-slate-200">
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadReceipt(activeTx)}
+                            className="h-9 px-3 rounded-xl border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            Reçu
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleDecision(activeTx, 'note_only')}
+                            className="h-9 px-3 rounded-xl border border-slate-200 text-xs font-medium text-[#0B1537] hover:bg-slate-50 cursor-pointer"
+                          >
+                            Enregistrer note
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          {activeTx.paymentStatus !== 'failed' &&
+                            activeTx.paymentStatus !== 'paid' && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleDecision(activeTx, 'failed')}
+                                className="h-9 px-3.5 rounded-xl bg-[#EF4444] hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                                Refuser
+                              </button>
+                            )}
+                          {activeTx.paymentStatus === 'paid' && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleDecision(activeTx, 'refunded')}
+                              className="h-9 px-3.5 rounded-xl bg-violet-700 hover:bg-violet-800 text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                            >
+                              Rembourser
+                            </button>
+                          )}
+                          {isSasPayTx ? (
+                            activeTx.paymentStatus !== 'paid' &&
+                            activeTx.paymentStatus !== 'refunded' && (
+                              <button
+                                type="button"
+                                disabled={saspaySyncing}
+                                onClick={() => void handleSasPaySync(activeTx)}
+                                className="h-9 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                              >
+                                <RefreshCw
+                                  className={`w-3.5 h-3.5 ${saspaySyncing ? 'animate-spin' : ''}`}
+                                />
+                                Synchroniser SasPay
+                              </button>
+                            )
+                          ) : (
+                            activeTx.paymentStatus !== 'paid' && (
+                              <button
+                                type="button"
+                                disabled={busy || !bankVerified}
+                                onClick={() => void handleDecision(activeTx, 'paid')}
+                                className="h-9 px-4 rounded-xl bg-[#10B981] hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-45 cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Confirmer
+                              </button>
+                            )
+                          )}
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             </motion.aside>
           </motion.div>

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express, { type Express, type Request, type Response } from 'express';
@@ -37,6 +38,12 @@ import {
   readPrivateFile,
   savePrivateFile,
 } from '../lib/storage/privateFileStore.ts';
+import {
+  createSasPayCheckoutSession,
+  getSasPayConfig,
+  reconcileSasPayPaymentRecord,
+  SasPayApiError,
+} from '../lib/payments/saspayClient.ts';
 
 export const EXPIRY_HOURS_BY_METHOD = {
   bank_transfer: 72,
@@ -66,7 +73,9 @@ export function computePaymentExpiry(paymentMethod: string): Date {
         ? EXPIRY_HOURS_BY_METHOD.mobile_money
         : paymentMethod === 'bank_card'
           ? EXPIRY_HOURS_BY_METHOD.bank_card
-          : EXPIRY_HOURS_BY_METHOD.other;
+          : paymentMethod === 'saspay'
+            ? EXPIRY_HOURS_BY_METHOD.saspay
+            : EXPIRY_HOURS_BY_METHOD.other;
   return new Date(Date.now() + hours * 60 * 60 * 1000);
 }
 
@@ -158,6 +167,8 @@ function buildTimeline(p: typeof payments.$inferSelect, kind: 'order' | 'enrollm
   const validatedLabelFr = kind === 'enrollment' ? 'Inscription validée' : 'Commande validée';
   const validatedLabelEn = kind === 'enrollment' ? 'Enrollment activated' : 'Order validated';
 
+  const isSasPayFlow = p.provider === 'saspay' || p.paymentMethod === 'saspay';
+
   const step1 = {
     key: 'created',
     labelFr: docLabelFr,
@@ -170,20 +181,28 @@ function buildTimeline(p: typeof payments.$inferSelect, kind: 'order' | 'enrollm
 
   const step2 = {
     key: 'initiated',
-    labelFr: 'Paiement initié',
-    labelEn: 'Payment initiated',
+    labelFr: isSasPayFlow ? 'Session SasPay ouverte' : 'Paiement initié',
+    labelEn: isSasPayFlow ? 'SasPay session started' : 'Payment initiated',
     descriptionFr:
       p.initiatedAt || isInitiated || isProcessing || isPaid
-        ? 'Transfert déclenché par le client selon les coordonnées communiquées.'
+        ? isSasPayFlow
+          ? 'Session de paiement sécurisée SasPay générée pour ce règlement.'
+          : 'Transfert déclenché par le client selon les coordonnées communiquées.'
         : isExpired
           ? 'Le délai de règlement a expiré avant l’envoi du paiement.'
-          : 'Effectuez le transfert exact puis cliquez sur « J’ai initié le paiement » ou joignez votre reçu.',
+          : isSasPayFlow
+            ? 'Cliquez sur « Payer maintenant avec SasPay » pour régler en ligne.'
+            : 'Effectuez le transfert exact puis cliquez sur « J’ai initié le paiement » ou joignez votre reçu.',
     descriptionEn:
       p.initiatedAt || isInitiated || isProcessing || isPaid
-        ? 'Transfer initiated by customer using the provided instructions.'
+        ? isSasPayFlow
+          ? 'Secure SasPay checkout session generated for this payment.'
+          : 'Transfer initiated by customer using the provided instructions.'
         : isExpired
           ? 'The payment window expired before submission.'
-          : 'Send the exact amount, then confirm initiation or upload your receipt.',
+          : isSasPayFlow
+            ? 'Click "Pay now with SasPay" to complete payment online.'
+            : 'Send the exact amount, then confirm initiation or upload your receipt.',
     state: (isPaid || isProcessing
       ? 'done'
       : isInitiated
@@ -200,22 +219,38 @@ function buildTimeline(p: typeof payments.$inferSelect, kind: 'order' | 'enrollm
 
   const step3 = {
     key: 'verification',
-    labelFr: 'Paiement en cours de vérification',
-    labelEn: 'Payment under verification',
+    labelFr: isSasPayFlow
+      ? 'Vérification SasPay'
+      : 'Paiement en cours de vérification',
+    labelEn: isSasPayFlow
+      ? 'SasPay verification'
+      : 'Payment under verification',
     descriptionFr: isPaid
-      ? 'Encaissement vérifié et rapproché par notre équipe financière.'
+      ? isSasPayFlow
+        ? 'Encaissement confirmé automatiquement par SasPay.'
+        : 'Encaissement vérifié et rapproché par notre équipe financière.'
       : isProcessing
-        ? 'Justificatif reçu. Contrôle manuel de l’encaissement en cours par un administrateur.'
+        ? isSasPayFlow
+          ? 'Confirmation en attente de réponse définitive de SasPay.'
+          : 'Justificatif reçu. Contrôle manuel de l’encaissement en cours par un administrateur.'
         : isFailed
-          ? p.adminNote || 'La vérification a échoué ou le justificatif a été refusé.'
-          : 'Déposez votre référence et/ou reçu de paiement pour déclencher le contrôle.',
+          ? p.adminNote || 'La vérification a échoué ou le paiement a été refusé.'
+          : isSasPayFlow
+            ? 'Vérification automatique via webhook signé ou bouton de synchronisation.'
+            : 'Déposez votre référence et/ou reçu de paiement pour déclencher le contrôle.',
     descriptionEn: isPaid
-      ? 'Receipt verified and reconciled by our finance team.'
+      ? isSasPayFlow
+        ? 'Funds automatically confirmed by SasPay.'
+        : 'Receipt verified and reconciled by our finance team.'
       : isProcessing
-        ? 'Proof received. Manual reconciliation in progress by an administrator.'
+        ? isSasPayFlow
+          ? 'Awaiting final confirmation from SasPay.'
+          : 'Proof received. Manual reconciliation in progress by an administrator.'
         : isFailed
-          ? p.adminNote || 'Verification failed or proof was declined.'
-          : 'Submit your transfer reference and/or receipt to start verification.',
+          ? p.adminNote || 'Verification failed or payment was declined.'
+          : isSasPayFlow
+            ? 'Automatic verification via signed webhook or status check.'
+            : 'Submit your transfer reference and/or receipt to start verification.',
     state: (isPaid
       ? 'done'
       : isProcessing
@@ -458,6 +493,11 @@ export async function buildPaymentTrackingPayload(paymentRow: typeof payments.$i
       beneficiaryId: current.beneficiaryId,
       beneficiaryLabel: current.beneficiaryLabel || formatBeneficiaryLabel(beneficiary),
       provider: current.provider,
+      providerEnvironment: current.providerEnvironment,
+      providerReference: current.providerReference || '',
+      providerCheckoutId: current.providerCheckoutId || '',
+      providerCheckoutUrl: current.providerCheckoutUrl || '',
+      providerStatusRaw: current.providerStatusRaw || '',
       transactionReference: current.transactionReference,
       clientProofReference: current.clientProofReference || '',
       clientProofNote: current.clientProofNote || '',
@@ -555,6 +595,11 @@ export function registerCheckoutPaymentRoutes(app: Express): void {
           address: settings.address || 'Libreville, Gabon',
         },
         expiryHours: EXPIRY_HOURS_BY_METHOD,
+        saspay: {
+          configured: getSasPayConfig().configured,
+          webhookConfigured: getSasPayConfig().webhookConfigured,
+          environment: getSasPayConfig().environment,
+        },
       });
     } catch (error) {
       console.error('GET /api/checkout/config error:', error);
@@ -830,6 +875,9 @@ export function registerCheckoutPaymentRoutes(app: Express): void {
             .update(payments)
             .set({
               paymentMethod: nextMethod,
+              ...(nextMethod !== 'saspay'
+                ? { provider: 'manual', providerEnvironment: 'manual' }
+                : {}),
               beneficiaryId: nextBen?.id ?? null,
               beneficiaryLabel: formatBeneficiaryLabel(nextBen),
               baseAmount: nextBase,
@@ -995,6 +1043,12 @@ export function registerCheckoutPaymentRoutes(app: Express): void {
         }
 
         const nextMethod = parsed.data.paymentMethod || payment.paymentMethod;
+        if (nextMethod === 'saspay') {
+          return res.status(400).json({
+            error:
+              'Un paiement SasPay est confirmé automatiquement par la passerelle. Utilisez « Payer maintenant avec SasPay » ou sélectionnez un moyen manuel.',
+          });
+        }
         const nextBen =
           parsed.data.beneficiaryId !== undefined || nextMethod !== payment.paymentMethod
             ? await resolveBeneficiaryForCheckout(nextMethod, parsed.data.beneficiaryId ?? payment.beneficiaryId)
@@ -1048,6 +1102,8 @@ export function registerCheckoutPaymentRoutes(app: Express): void {
               clientProofReference: parsed.data.clientProofReference,
               clientProofNote: parsed.data.clientProofNote || '',
               paymentMethod: nextMethod,
+              provider: 'manual',
+              providerEnvironment: 'manual',
               ...(nextBen
                 ? {
                     beneficiaryId: nextBen.id,
@@ -1238,6 +1294,341 @@ export function registerCheckoutPaymentRoutes(app: Express): void {
       } catch (error) {
         console.error('GET /api/payments/:id/proof-file error:', error);
         return res.status(500).json({ error: 'Impossible de charger le justificatif.' });
+      }
+    }
+  );
+
+  // 8. Create or reuse a SasPay Hosted Checkout Session for an unpaid payment
+  app.post(
+    '/api/payments/:id/saspay/checkout',
+    requireAuth,
+    txLimiter,
+    async (req: AuthRequest, res: Response) => {
+      const id = parsePositiveInt(req.params.id);
+      if (!id) return res.status(400).json({ error: 'Identifiant de paiement invalide.' });
+
+      try {
+        const [existing] = await db
+          .select()
+          .from(payments)
+          .where(and(eq(payments.id, id), eq(payments.userId, req.profile!.id)))
+          .limit(1);
+
+        if (!existing) return res.status(404).json({ error: 'Paiement introuvable.' });
+        if (existing.paymentStatus === 'paid') {
+          return res.status(400).json({ error: 'Ce paiement est déjà confirmé.' });
+        }
+        if (['cancelled', 'refunded', 'expired'].includes(existing.paymentStatus)) {
+          return res.status(400).json({ error: 'Ce paiement n’est plus modifiable.' });
+        }
+        if (
+          existing.expiresAt &&
+          existing.expiresAt.getTime() < Date.now() &&
+          (existing.paymentStatus === 'pending' || existing.paymentStatus === 'initiated')
+        ) {
+          const payload = await buildPaymentTrackingPayload(existing);
+          return res.status(409).json({
+            error: 'Le délai de paiement a expiré. Veuillez créer une nouvelle commande.',
+            tracking: payload,
+          });
+        }
+        if (existing.paymentStatus === 'processing' && existing.provider === 'manual') {
+          return res.status(400).json({
+            error: 'Un justificatif manuel est déjà en cours de vérification sur cette transaction.',
+          });
+        }
+
+        const saspayConfig = getSasPayConfig();
+        if (!saspayConfig.configured) {
+          return res.status(503).json({
+            code: 'SASPAY_NOT_CONFIGURED',
+            error:
+              'La passerelle de paiement SasPay n’est pas encore configurée sur le serveur (SASPAY_SECRET_KEY manquante).',
+          });
+        }
+
+        const forceNewSession = Boolean(req.body?.forceNewSession);
+        if (
+          !forceNewSession &&
+          existing.provider === 'saspay' &&
+          existing.paymentMethod === 'saspay' &&
+          existing.providerEnvironment === saspayConfig.environment &&
+          existing.providerCheckoutId &&
+          existing.providerCheckoutUrl &&
+          ['pending', 'initiated'].includes(existing.paymentStatus)
+        ) {
+          const tracking = await buildPaymentTrackingPayload(existing);
+          return res.json({
+            checkoutUrl: existing.providerCheckoutUrl,
+            checkoutId: existing.providerCheckoutId,
+            environment: saspayConfig.environment,
+            reused: true,
+            payment: tracking.payment,
+            tracking,
+          });
+        }
+
+        // Recalculate authoritative server fee if switching to SasPay from another method
+        let nextBase =
+          existing.baseAmount > 0
+            ? existing.baseAmount
+            : Math.max(0, existing.amount - existing.serviceFeeAmount);
+        let nextFeeBps = existing.feeRateBps;
+        let nextFeeAmt = existing.serviceFeeAmount;
+        let nextTotal = existing.amount;
+        let description = `Paiement ${existing.transactionReference} — LUDO CONSULTING`;
+
+        if (existing.orderId) {
+          const [ord] = await db
+            .select()
+            .from(orders)
+            .where(eq(orders.id, existing.orderId))
+            .limit(1);
+          const oItems = await db
+            .select({ productId: orderItems.productId })
+            .from(orderItems)
+            .where(eq(orderItems.orderId, existing.orderId));
+          const singleProductId = oItems.length === 1 ? oItems[0].productId : null;
+          if (existing.paymentMethod !== 'saspay') {
+            const feeCalc = await calculateServerFee({
+              baseAmount: nextBase,
+              productId: singleProductId,
+              paymentMethod: 'saspay',
+            });
+            nextBase = feeCalc.baseAmount;
+            nextFeeBps = feeCalc.feeRateBps;
+            nextFeeAmt = feeCalc.serviceFeeAmount;
+            nextTotal = feeCalc.totalAmount;
+          }
+          if (ord) {
+            description = `Commande ${ord.orderNumber} — LUDO CONSULTING`;
+          }
+        } else if (existing.enrollmentId) {
+          const [enr] = await db
+            .select()
+            .from(enrollments)
+            .where(eq(enrollments.id, existing.enrollmentId))
+            .limit(1);
+          if (enr) {
+            if (existing.paymentMethod !== 'saspay') {
+              const feeCalc = await calculateServerFee({
+                baseAmount: nextBase,
+                courseId: enr.courseId,
+                paymentMethod: 'saspay',
+              });
+              nextBase = feeCalc.baseAmount;
+              nextFeeBps = feeCalc.feeRateBps;
+              nextFeeAmt = feeCalc.serviceFeeAmount;
+              nextTotal = feeCalc.totalAmount;
+            }
+            const [crs] = await db
+              .select({ title: courses.title })
+              .from(courses)
+              .where(eq(courses.id, enr.courseId))
+              .limit(1);
+            description = crs
+              ? `Formation ${crs.title} (${enr.enrollmentNumber}) — LUDO CONSULTING`
+              : `Inscription ${enr.enrollmentNumber} — LUDO CONSULTING`;
+          }
+        }
+
+        if (nextTotal <= 0) {
+          return res.status(400).json({
+            error: 'Le montant à régler doit être supérieur à 0 FCFA pour utiliser SasPay.',
+          });
+        }
+
+        // Resolve validated public return_url origin (supports Vercel, AI Studio, and local dev)
+        const rawOrigin = (req.header('origin') || '').trim().replace(/\/+$/, '');
+        const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+          .split(',')
+          .map((s) => s.trim().replace(/\/+$/, ''))
+          .filter(Boolean);
+        const appUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+        const isAllowedOrigin =
+          rawOrigin.length > 0 &&
+          (allowedOrigins.includes(rawOrigin) ||
+            rawOrigin === appUrl ||
+            /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(rawOrigin) ||
+            /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(rawOrigin));
+        const returnOrigin = isAllowedOrigin
+          ? rawOrigin
+          : appUrl || `${req.protocol}://${req.get('host')}`;
+        const returnUrl = `${returnOrigin}/commande/${encodeURIComponent(existing.transactionReference)}?gateway=saspay&status=return`;
+
+        const idempotencyKey = crypto.randomUUID();
+        const session = await createSasPayCheckoutSession({
+          amountXaf: nextTotal,
+          currency: existing.currency || 'XAF',
+          country: 'GA',
+          description,
+          customerEmail: req.profile!.email,
+          customerName: req.profile!.fullName || req.profile!.email,
+          customerPhone: req.profile!.phone,
+          returnUrl,
+          idempotencyKey,
+          metadata: {
+            transaction_reference: existing.transactionReference,
+            payment_id: existing.id,
+            order_id: existing.orderId,
+            enrollment_id: existing.enrollmentId,
+            environment: saspayConfig.environment,
+          },
+        });
+
+        const now = new Date();
+        const nextExpires = existing.paymentMethod !== 'saspay'
+          ? computePaymentExpiry('saspay')
+          : existing.expiresAt || computePaymentExpiry('saspay');
+
+        const updated = await db.transaction(async (tx) => {
+          const [p] = await tx
+            .update(payments)
+            .set({
+              provider: 'saspay',
+              providerEnvironment: saspayConfig.environment,
+              providerCheckoutId: session.id,
+              providerCheckoutUrl: session.checkout_url,
+              providerStatusRaw: String(session.status || 'PENDING').slice(0, 120),
+              idempotencyKey,
+              paymentMethod: 'saspay',
+              beneficiaryId: null,
+              beneficiaryLabel: `SasPay (${saspayConfig.environment === 'live' ? 'Production' : 'Sandbox'})`,
+              baseAmount: nextBase,
+              feeRateBps: nextFeeBps,
+              serviceFeeAmount: nextFeeAmt,
+              amount: nextTotal,
+              paymentStatus: existing.paymentStatus === 'pending' || existing.paymentStatus === 'failed'
+                ? 'initiated'
+                : existing.paymentStatus,
+              normalizedStatus: 'PENDING',
+              initiatedAt: existing.initiatedAt || now,
+              expiresAt: nextExpires,
+              updatedAt: now,
+            })
+            .where(eq(payments.id, existing.id))
+            .returning();
+
+          if (existing.orderId) {
+            await tx
+              .update(orders)
+              .set({
+                baseAmount: nextBase,
+                feeRateBps: nextFeeBps,
+                serviceFeeAmount: nextFeeAmt,
+                totalAmount: nextTotal,
+                orderStatus: 'initiated',
+                updatedAt: now,
+              })
+              .where(eq(orders.id, existing.orderId));
+          }
+          if (existing.enrollmentId) {
+            await tx
+              .update(enrollments)
+              .set({
+                baseAmount: nextBase,
+                feeRateBps: nextFeeBps,
+                serviceFeeAmount: nextFeeAmt,
+                amountDue: nextTotal,
+                paymentStatus: 'initiated',
+                updatedAt: now,
+              })
+              .where(eq(enrollments.id, existing.enrollmentId));
+          }
+          return p;
+        });
+
+        await writeAuditLog({
+          req,
+          action: 'saspay.checkout_created',
+          entityType: 'payment',
+          entityId: updated.id,
+          summary: `Session SasPay créée (${session.id}) pour ${updated.transactionReference} (${nextTotal} FCFA)`,
+          metadata: {
+            environment: saspayConfig.environment,
+            checkoutSessionId: session.id,
+            idempotencyKey,
+            amount: nextTotal,
+          },
+        });
+
+        const tracking = await buildPaymentTrackingPayload(updated);
+        return res.json({
+          checkoutUrl: session.checkout_url,
+          checkoutId: session.id,
+          environment: saspayConfig.environment,
+          reused: false,
+          payment: tracking.payment,
+          tracking,
+        });
+      } catch (error) {
+        if (error instanceof SasPayApiError) {
+          return res.status(error.statusCode).json({
+            code: error.providerCode,
+            error: error.message,
+          });
+        }
+        console.error('POST /api/payments/:id/saspay/checkout error:', error);
+        return res.status(500).json({
+          error: 'Impossible d’initialiser la session de paiement SasPay.',
+        });
+      }
+    }
+  );
+
+  // 9. Authoritative server-side verification with SasPay API (used on return_url or manual refresh)
+  app.post(
+    '/api/payments/:id/saspay/verify',
+    requireAuth,
+    txLimiter,
+    async (req: AuthRequest, res: Response) => {
+      const id = parsePositiveInt(req.params.id);
+      if (!id) return res.status(400).json({ error: 'Identifiant de paiement invalide.' });
+
+      try {
+        const [payment] = await db.select().from(payments).where(eq(payments.id, id)).limit(1);
+        if (!payment) return res.status(404).json({ error: 'Paiement introuvable.' });
+
+        const isOwner = payment.userId !== null && payment.userId === req.profile!.id;
+        if (!isOwner && req.profile!.role !== 'admin') {
+          return res.status(403).json({ error: 'Accès non autorisé à cette transaction.' });
+        }
+
+        const saspayConfig = getSasPayConfig();
+        if (!saspayConfig.configured) {
+          return res.status(503).json({
+            code: 'SASPAY_NOT_CONFIGURED',
+            error:
+              'La passerelle SasPay n’est pas configurée sur le serveur (SASPAY_SECRET_KEY manquante).',
+          });
+        }
+
+        const result = await reconcileSasPayPaymentRecord({
+          payment,
+          source: 'provider_verify',
+          actorProfileId: req.profile!.id,
+        });
+
+        const tracking = await buildPaymentTrackingPayload(result.payment);
+        return res.json({
+          changed: result.changed,
+          status: result.nextStatus,
+          providerStatusRaw: result.providerStatusRaw,
+          providerReference: result.providerReference,
+          payment: tracking.payment,
+          tracking,
+        });
+      } catch (error) {
+        if (error instanceof SasPayApiError) {
+          return res.status(error.statusCode).json({
+            code: error.providerCode,
+            error: error.message,
+          });
+        }
+        console.error('POST /api/payments/:id/saspay/verify error:', error);
+        return res.status(500).json({
+          error: 'Impossible de vérifier le statut du paiement auprès de SasPay.',
+        });
       }
     }
   );

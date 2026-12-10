@@ -48,6 +48,7 @@ import {
   mapProviderStatusToDb,
   parseExactXafAmount,
 } from './src/lib/payments/paymentStateMachine.ts';
+import { getSasPayConfig } from './src/lib/payments/saspayClient.ts';
 import {
   generateReference,
   PRIVATE_STORAGE_DIR,
@@ -1124,7 +1125,10 @@ async function startServer() {
       const transactionReference = generateReference('PAY');
       const expiresAt = computePaymentExpiry(parsed.data.paymentMethod);
 
-      // ALWAYS created as pending until manual verification by administrator
+      const isSasPayMethod = parsed.data.paymentMethod === 'saspay';
+      const saspayCfg = isSasPayMethod ? getSasPayConfig() : null;
+
+      // ALWAYS created as pending until verified by SasPay or administrator
       const result = await db.transaction(async (tx) => {
         const [createdEnrollment] = await tx
           .insert(enrollments)
@@ -1149,9 +1153,12 @@ async function startServer() {
           .values({
             userId,
             enrollmentId: createdEnrollment.id,
-            beneficiaryId: defaultBen?.id ?? null,
-            beneficiaryLabel: formatBeneficiaryLabel(defaultBen),
-            provider: 'manual',
+            beneficiaryId: isSasPayMethod ? null : defaultBen?.id ?? null,
+            beneficiaryLabel: isSasPayMethod
+              ? `SasPay (${saspayCfg!.environment === 'live' ? 'Production' : 'Sandbox'})`
+              : formatBeneficiaryLabel(defaultBen),
+            provider: isSasPayMethod ? 'saspay' : 'manual',
+            providerEnvironment: isSasPayMethod ? saspayCfg!.environment : 'manual',
             transactionReference,
             baseAmount: feeCalc.baseAmount,
             serviceFeeAmount: feeCalc.serviceFeeAmount,
@@ -1170,7 +1177,9 @@ async function startServer() {
       await createUserNotification({
         userId,
         title: `Inscription enregistrée (${enrollmentNumber})`,
-        message: `Votre demande d’inscription à « ${course.title} » est en attente de validation du paiement manuel (réf. ${transactionReference}).`,
+        message: isSasPayMethod
+          ? `Votre inscription à « ${course.title} » est prête pour le règlement sécurisé via SasPay (réf. ${transactionReference}).`
+          : `Votre demande d’inscription à « ${course.title} » est en attente de validation du paiement manuel (réf. ${transactionReference}).`,
         kind: 'enrollment',
       });
 
@@ -1186,7 +1195,12 @@ async function startServer() {
         entityType: 'enrollment',
         entityId: result.enrollment.id,
         summary: `Inscription ${enrollmentNumber} à « ${course.title} » (${amountDue} FCFA dont ${feeCalc.serviceFeeAmount} FCFA de frais)`,
-        metadata: { transactionReference, feeRateBps: feeCalc.feeRateBps },
+        metadata: {
+          transactionReference,
+          feeRateBps: feeCalc.feeRateBps,
+          paymentMethod: parsed.data.paymentMethod,
+          provider: result.payment.provider,
+        },
       });
 
       dispatchAiEvent(
@@ -1200,9 +1214,10 @@ async function startServer() {
         enrollment: result.enrollment,
         payment: result.payment,
         feeBreakdown: feeCalc,
-        manualMode: true,
-        message:
-          'Inscription enregistrée en attente de paiement. Aucune validation automatique n’est effectuée : transmettez votre référence de paiement depuis votre espace apprenant.',
+        manualMode: !isSasPayMethod,
+        message: isSasPayMethod
+          ? 'Inscription enregistrée. Finalisez le paiement sécurisé via SasPay pour débloquer l’accès à votre formation.'
+          : 'Inscription enregistrée en attente de paiement. Aucune validation automatique n’est effectuée : transmettez votre référence de paiement depuis votre espace apprenant.',
       });
     } catch (error) {
       console.error('POST /api/enrollments error:', error);
@@ -1326,7 +1341,10 @@ async function startServer() {
       const transactionReference = generateReference('PAY');
       const expiresAt = computePaymentExpiry(parsed.data.paymentMethod);
 
-      // ALWAYS pending until verified by administrator (or signed aggregator webhook)
+      const isSasPayMethod = parsed.data.paymentMethod === 'saspay';
+      const saspayCfg = isSasPayMethod ? getSasPayConfig() : null;
+
+      // ALWAYS pending until verified by SasPay webhook/API or administrator
       const result = await db.transaction(async (tx) => {
         const [createdOrder] = await tx
           .insert(orders)
@@ -1358,9 +1376,12 @@ async function startServer() {
           .values({
             userId,
             orderId: createdOrder.id,
-            beneficiaryId: defaultBen?.id ?? null,
-            beneficiaryLabel: formatBeneficiaryLabel(defaultBen),
-            provider: 'manual',
+            beneficiaryId: isSasPayMethod ? null : defaultBen?.id ?? null,
+            beneficiaryLabel: isSasPayMethod
+              ? `SasPay (${saspayCfg!.environment === 'live' ? 'Production' : 'Sandbox'})`
+              : formatBeneficiaryLabel(defaultBen),
+            provider: isSasPayMethod ? 'saspay' : 'manual',
+            providerEnvironment: isSasPayMethod ? saspayCfg!.environment : 'manual',
             transactionReference,
             baseAmount: feeCalc.baseAmount,
             serviceFeeAmount: feeCalc.serviceFeeAmount,
@@ -1379,7 +1400,9 @@ async function startServer() {
       await createUserNotification({
         userId,
         title: `Commande créée (${orderNumber})`,
-        message: `Montant : ${totalAmount.toLocaleString('fr-FR')} FCFA (dont frais de service : ${feeCalc.serviceFeeAmount.toLocaleString('fr-FR')} FCFA). Statut : en attente de paiement manuel (réf. ${transactionReference}).`,
+        message: isSasPayMethod
+          ? `Montant : ${totalAmount.toLocaleString('fr-FR')} FCFA (dont frais : ${feeCalc.serviceFeeAmount.toLocaleString('fr-FR')} FCFA). Statut : prête pour le règlement via SasPay (réf. ${transactionReference}).`
+          : `Montant : ${totalAmount.toLocaleString('fr-FR')} FCFA (dont frais de service : ${feeCalc.serviceFeeAmount.toLocaleString('fr-FR')} FCFA). Statut : en attente de paiement manuel (réf. ${transactionReference}).`,
         kind: 'order',
       });
 
@@ -1395,7 +1418,12 @@ async function startServer() {
         entityType: 'order',
         entityId: result.order.id,
         summary: `Commande ${orderNumber} créée (${totalAmount} FCFA dont ${feeCalc.serviceFeeAmount} FCFA de frais)`,
-        metadata: { transactionReference, feeRateBps: feeCalc.feeRateBps },
+        metadata: {
+          transactionReference,
+          feeRateBps: feeCalc.feeRateBps,
+          paymentMethod: parsed.data.paymentMethod,
+          provider: result.payment.provider,
+        },
       });
 
       dispatchAiEvent(
@@ -1409,9 +1437,10 @@ async function startServer() {
         order: result.order,
         payment: result.payment,
         feeBreakdown: feeCalc,
-        manualMode: true,
-        message:
-          'Commande enregistrée au statut « En attente de paiement ». Effectuez votre règlement manuel et saisissez la référence de transaction pour validation.',
+        manualMode: !isSasPayMethod,
+        message: isSasPayMethod
+          ? 'Commande enregistrée. Poursuivez vers la page sécurisée SasPay pour effectuer le règlement.'
+          : 'Commande enregistrée au statut « En attente de paiement ». Effectuez votre règlement manuel et saisissez la référence de transaction pour validation.',
       });
     } catch (error) {
       console.error('POST /api/orders error:', error);
@@ -1631,16 +1660,27 @@ async function startServer() {
       payloadObj.data && typeof payloadObj.data === 'object'
         ? (payloadObj.data as Record<string, unknown>)
         : {};
+    const checkoutSessionObj =
+      nestedData.checkout_session && typeof nestedData.checkout_session === 'object'
+        ? (nestedData.checkout_session as Record<string, unknown>)
+        : null;
     const nestedMeta =
       nestedData.metadata && typeof nestedData.metadata === 'object'
         ? (nestedData.metadata as Record<string, unknown>)
-        : {};
+        : checkoutSessionObj?.metadata && typeof checkoutSessionObj.metadata === 'object'
+          ? (checkoutSessionObj.metadata as Record<string, unknown>)
+          : {};
 
     const eventType = String(
       saspayEventHeader || payloadObj.event || payloadObj.event_type || 'payment.update'
     )
       .trim()
       .slice(0, 120);
+
+    // Acknowledge signed SasPay test ping cleanly without requiring a payment row
+    if (eventType.toLowerCase() === 'webhook.test') {
+      return res.json({ received: true, test: true, provider: rawProvider });
+    }
 
     const transactionReference = String(
       payloadObj.transaction_reference ||
@@ -1659,14 +1699,30 @@ async function startServer() {
     ).trim();
 
     const checkoutSessionId = String(
-      payloadObj.checkout_session_id || nestedData.checkout_session_id || ''
+      payloadObj.checkout_session_id ||
+        nestedData.checkout_session_id ||
+        checkoutSessionObj?.id ||
+        (typeof nestedData.checkout_session === 'string' ? nestedData.checkout_session : '') ||
+        ''
     ).trim();
 
+    const metaPaymentIdRaw = Number(nestedMeta.payment_id);
+    const metaPaymentId =
+      Number.isInteger(metaPaymentIdRaw) && metaPaymentIdRaw > 0 ? metaPaymentIdRaw : null;
+
     const rawStatus =
-      payloadObj.status ?? nestedData.status ?? saspayEventHeader ?? payloadObj.event ?? '';
+      payloadObj.status ??
+      nestedData.status ??
+      checkoutSessionObj?.status ??
+      saspayEventHeader ??
+      payloadObj.event ??
+      '';
     const mappedStatus = mapProviderStatusToDb(rawStatus);
 
-    if ((!transactionReference && !providerReference && !checkoutSessionId) || !mappedStatus) {
+    if (
+      (!transactionReference && !providerReference && !checkoutSessionId && !metaPaymentId) ||
+      !mappedStatus
+    ) {
       return res.status(400).json({
         error: 'Charge utile webhook incomplète ou statut non supporté.',
       });
@@ -1680,7 +1736,7 @@ async function startServer() {
       : crypto
           .createHash('sha256')
           .update(
-            `${rawProvider}|${eventType}|${transactionReference}|${providerReference}|${String(rawStatus)}|${sigCheck.parsedTimestamp ?? ''}`
+            `${rawProvider}|${eventType}|${transactionReference}|${providerReference}|${checkoutSessionId}|${String(rawStatus)}|${sigCheck.parsedTimestamp ?? ''}`
           )
           .digest('hex');
 
@@ -1692,7 +1748,7 @@ async function startServer() {
           provider: rawProvider,
           eventKey,
           eventType,
-          providerReference: providerReference || transactionReference,
+          providerReference: providerReference || checkoutSessionId || transactionReference,
           signatureValid: true,
           webhookTimestamp: sigCheck.parsedTimestamp,
           payload: payloadObj,
@@ -1717,6 +1773,9 @@ async function startServer() {
       }
       if (checkoutSessionId) {
         lookupConditions.push(eq(payments.providerCheckoutId, checkoutSessionId));
+      }
+      if (metaPaymentId) {
+        lookupConditions.push(eq(payments.id, metaPaymentId));
       }
 
       const [payment] = await db
@@ -2695,6 +2754,18 @@ async function startServer() {
         if (!payment) return res.status(404).json({ error: 'Paiement introuvable.' });
 
         const decision = parsed.data.decision;
+
+        // Security rule: never allow arbitrary manual confirmation (`paid`) on SasPay-managed transactions
+        if (
+          decision === 'paid' &&
+          (payment.provider === 'saspay' || payment.paymentMethod === 'saspay')
+        ) {
+          return res.status(409).json({
+            code: 'SASPAY_MANUAL_CONFIRM_FORBIDDEN',
+            error:
+              'Ce paiement est géré par SasPay : il ne peut pas être confirmé manuellement sans vérification auprès du prestataire. Utilisez le bouton « Synchroniser avec SasPay » pour vérifier le statut réel via l’API SasPay.',
+          });
+        }
 
         if (decision === 'note_only') {
           const [updatedNote] = await db

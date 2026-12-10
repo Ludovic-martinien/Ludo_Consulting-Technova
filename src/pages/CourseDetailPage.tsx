@@ -60,7 +60,7 @@ export function CourseDetailPage({ slug }: { slug: string }) {
     try {
       const res = await apiFetch<{
         enrollment: { enrollmentNumber: string };
-        payment: { transactionReference: string };
+        payment: { id: number; transactionReference: string };
       }>('/api/enrollments', {
         method: 'POST',
         requireAuth: true,
@@ -70,6 +70,35 @@ export function CourseDetailPage({ slug }: { slug: string }) {
           paymentMethod,
         }),
       });
+
+      if (paymentMethod === 'saspay') {
+        try {
+          const checkoutRes = await apiFetch<{ checkoutUrl: string }>(
+            `/api/payments/${res.payment.id}/saspay/checkout`,
+            {
+              method: 'POST',
+              requireAuth: true,
+              body: JSON.stringify({}),
+            }
+          );
+          if (checkoutRes.checkoutUrl) {
+            window.location.assign(checkoutRes.checkoutUrl);
+            return;
+          }
+        } catch (sasErr) {
+          showToast(
+            sasErr instanceof Error
+              ? sasErr.message
+              : lang === 'fr'
+                ? 'Inscription enregistrée, mais la redirection SasPay a échoué. Reprenez depuis votre suivi.'
+                : 'Enrollment saved, but SasPay redirect failed.',
+            'error'
+          );
+          navigate(`/commande/${encodeURIComponent(res.payment.transactionReference)}`);
+          return;
+        }
+      }
+
       showToast(
         lang === 'fr'
           ? `Inscription ${res.enrollment.enrollmentNumber} enregistrée. Poursuivez votre règlement (réf. ${res.payment.transactionReference}).`
@@ -411,7 +440,7 @@ export function CourseDetailPage({ slug }: { slug: string }) {
 
                   <div>
                     <label htmlFor="enroll-payment-method" className="block text-xs font-semibold text-[#0B132B] mb-1.5">
-                      {lang === 'fr' ? 'Mode de règlement envisagé (manuel)' : 'Payment method (manual)'}
+                      {lang === 'fr' ? 'Mode de règlement' : 'Payment method'}
                     </label>
                     <select
                       id="enroll-payment-method"
@@ -419,6 +448,11 @@ export function CourseDetailPage({ slug }: { slug: string }) {
                       onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
                       className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-[#0B132B]"
                     >
+                      <option value="saspay">
+                        {lang === 'fr'
+                          ? 'SasPay (Mobile Money & Carte en ligne)'
+                          : 'SasPay (Online Mobile Money & Card)'}
+                      </option>
                       <option value="airtel_money">Airtel Money (manuel)</option>
                       <option value="moov_money">Moov Money (manuel)</option>
                       <option value="bank_transfer">
@@ -437,15 +471,23 @@ export function CourseDetailPage({ slug }: { slug: string }) {
                     className="w-full h-11 px-4 text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
                   >
                     {enrolling
-                      ? lang === 'fr'
-                        ? 'Enregistrement...'
-                        : 'Submitting...'
+                      ? paymentMethod === 'saspay'
+                        ? lang === 'fr'
+                          ? 'Redirection vers SasPay...'
+                          : 'Redirecting to SasPay...'
+                        : lang === 'fr'
+                          ? 'Enregistrement...'
+                          : 'Submitting...'
                       : profile
                         ? course.status === 'coming_soon'
                           ? lang === 'fr'
                             ? 'Se pré-inscrire (liste d’attente)'
                             : 'Pre-register (waitlist)'
-                          : t.enrollNow
+                          : paymentMethod === 'saspay'
+                            ? lang === 'fr'
+                              ? 'S’inscrire & payer via SasPay'
+                              : 'Enroll & pay with SasPay'
+                            : t.enrollNow
                         : lang === 'fr'
                           ? 'Se connecter pour s’inscrire'
                           : 'Sign in to enroll'}
@@ -454,10 +496,20 @@ export function CourseDetailPage({ slug }: { slug: string }) {
                   <div className="p-3.5 bg-[#F8FAFC] border border-slate-200 rounded-lg text-xs text-slate-600 space-y-1.5">
                     <div className="flex items-center gap-1.5 font-semibold text-[#0B132B]">
                       <ShieldCheck className="w-4 h-4 text-[#C5A059] shrink-0" />
-                      <span>{t.manualModeTitle}</span>
+                      <span>
+                        {paymentMethod === 'saspay'
+                          ? lang === 'fr'
+                            ? 'Passerelle en ligne SasPay'
+                            : 'SasPay online gateway'
+                          : t.manualModeTitle}
+                      </span>
                     </div>
                     <p className="leading-relaxed">
-                      {pickLang(lang, settings?.manualPaymentNoticeFr, settings?.manualPaymentNoticeEn)}
+                      {paymentMethod === 'saspay'
+                        ? lang === 'fr'
+                          ? 'Vous serez redirigé vers la page de paiement sécurisée SasPay. Votre formation se débloque automatiquement dès confirmation vérifiée par le serveur.'
+                          : 'You will be redirected to SasPay secure checkout. Course access unlocks automatically after server verification.'
+                        : pickLang(lang, settings?.manualPaymentNoticeFr, settings?.manualPaymentNoticeEn)}
                     </p>
                   </div>
                 </div>

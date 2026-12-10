@@ -114,17 +114,19 @@ Attendez : `Tables conformes : 69/69`.
 | `SQL_POOL_MAX` | Oui | `5` |
 | `PRIVATE_STORAGE_BACKEND` | Oui | `postgres_blob` |
 | `AI_WORKER_MODE` | Oui | `cron_only` |
-| `SASPAY_ENV` | Oui | `sandbox` |
+| `SASPAY_ENV` | Oui | `sandbox` (`sandbox` ou `live`) |
 | `DOWNLOAD_TOKEN_SECRET` | **Oui (secret)** | Généré par Render (`generateValue: true`) ou 64 hex aléatoires |
 | `LIVE_TOKEN_SECRET` | **Oui (secret)** | Généré par Render (`generateValue: true`) ou 64 hex aléatoires |
 | `CRON_SECRET` | **Oui (secret)** | Généré par Render (`generateValue: true`) ou 64 hex aléatoires |
 | `GEMINI_API_KEY` | Optionnel (secret) | Clé serveur pour LUDO AI MANAGER / CLIENT |
-| `SASPAY_WEBHOOK_SECRET` | Optionnel (secret) | Secret webhook SasPay |
-| `PAYMENT_WEBHOOK_SECRET` | Optionnel (secret) | Secret webhook générique |
+| `SASPAY_SECRET_KEY` | Requis pour SasPay (secret) | Clé secrète API SasPay (`sk_test_...` ou `sk_live_...`) |
+| `SASPAY_WEBHOOK_SECRET` | Requis pour SasPay (secret) | Secret HMAC webhook SasPay (`whsec_...`) |
+| `SASPAY_API_BASE_URL` | Optionnel | Surcharge URL API SasPay (laisser vide pour le défaut selon `SASPAY_ENV`) |
+| `PAYMENT_WEBHOOK_SECRET` | Optionnel (secret) | Secret webhook générique de secours |
 
 *(Remarque : `PORT` est injecté automatiquement par Render.)*
 
-4. Une fois le déploiement **Live**, copiez l’URL publique Render (ex. `https://ludo-consulting-api.onrender.com`, **sans `/` ni `/api` final**) et testez-la :
+4. Une fois le déploiement **Live**, copiez l’URL publique Render (ex. `https://ludo-consulting-api.onrender.com`, **sans `/` ni `/api` final**), configurez l’URL webhook dans le tableau de bord SasPay sur **`https://VOTRE-SERVICE.onrender.com/api/webhooks/payment`**, et testez l’API :
 ```bash
 node scripts/verify-api.mjs https://VOTRE-SERVICE.onrender.com
 ```

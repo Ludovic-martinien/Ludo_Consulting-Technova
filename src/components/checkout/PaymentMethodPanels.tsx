@@ -6,6 +6,7 @@ import {
   Check,
   Copy,
   CreditCard,
+  ExternalLink,
   Handshake,
   Info,
   Landmark,
@@ -13,9 +14,11 @@ import {
   Mail,
   MessageCircle,
   Phone,
+  RefreshCw,
   Send,
   ShieldCheck,
   Smartphone,
+  Zap,
 } from 'lucide-react';
 import { buildWhatsAppUrl, formatXaf, paymentStatusMeta } from '../../lib/format';
 import type {
@@ -123,6 +126,7 @@ interface PaymentMethodSelectorProps {
   lang: Lang;
   disabled?: boolean;
   compact?: boolean;
+  saspayConfig?: CheckoutConfigResponse['saspay'] | null;
 }
 
 const METHOD_OPTIONS: Array<{
@@ -137,6 +141,18 @@ const METHOD_OPTIONS: Array<{
   accentBg: string;
   accentText: string;
 }> = [
+  {
+    key: 'saspay',
+    titleFr: 'SasPay (En ligne)',
+    titleEn: 'SasPay (Online)',
+    descFr: 'Mobile Money & Carte bancaire avec page sécurisée et confirmation automatique',
+    descEn: 'Mobile Money & Card via secure hosted checkout with automatic confirmation',
+    delayFr: 'Confirmation temps réel',
+    delayEn: 'Real-time confirmation',
+    icon: Zap,
+    accentBg: 'bg-emerald-50 text-emerald-700 border border-emerald-200/80',
+    accentText: 'text-emerald-700',
+  },
   {
     key: 'bank_transfer',
     titleFr: 'Virement bancaire',
@@ -205,6 +221,7 @@ export function PaymentMethodSelector({
   lang,
   disabled,
   compact = false,
+  saspayConfig,
 }: PaymentMethodSelectorProps) {
   return (
     <div
@@ -219,6 +236,22 @@ export function PaymentMethodSelector({
       {METHOD_OPTIONS.map((opt) => {
         const Icon = opt.icon;
         const active = selected === opt.key;
+        const delayText =
+          opt.key === 'saspay' && saspayConfig
+            ? !saspayConfig.configured
+              ? lang === 'fr'
+                ? 'En attente de configuration serveur'
+                : 'Awaiting server config'
+              : saspayConfig.environment === 'sandbox'
+                ? lang === 'fr'
+                  ? 'Mode Sandbox · Confirmation auto'
+                  : 'Sandbox mode · Auto verify'
+                : lang === 'fr'
+                  ? 'Confirmation temps réel'
+                  : 'Real-time confirmation'
+            : lang === 'fr'
+              ? opt.delayFr
+              : opt.delayEn;
         return (
           <button
             key={opt.key}
@@ -231,7 +264,7 @@ export function PaymentMethodSelector({
               active
                 ? 'border-[#2563EB] bg-[#EFF6FF]/65 ring-2 ring-[#2563EB]/20 shadow-xs'
                 : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/60'
-            } ${opt.key === 'other' && !compact ? 'sm:col-span-2' : ''}`}
+            }`}
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-start gap-3 min-w-0">
@@ -247,9 +280,7 @@ export function PaymentMethodSelector({
                   <p className="text-xs text-slate-600 mt-0.5 leading-snug">
                     {lang === 'fr' ? opt.descFr : opt.descEn}
                   </p>
-                  <p className="text-[11px] font-medium text-slate-400 mt-1.5">
-                    {lang === 'fr' ? opt.delayFr : opt.delayEn}
-                  </p>
+                  <p className="text-[11px] font-medium text-slate-400 mt-1.5">{delayText}</p>
                 </div>
               </div>
               <span
@@ -284,6 +315,15 @@ export interface PaymentMethodWorkspaceProps {
   onSelectBeneficiary?: (id: number) => void;
   onSwitchMethod?: (method: PaymentMethod) => void;
   notices?: CheckoutConfigResponse['notices'] | null;
+  saspayConfig?: CheckoutConfigResponse['saspay'] | null;
+  providerEnvironment?: string | null;
+  providerCheckoutId?: string | null;
+  providerCheckoutUrl?: string | null;
+  providerStatusRaw?: string | null;
+  onLaunchSasPay?: () => Promise<void>;
+  launchingSasPay?: boolean;
+  onVerifySasPay?: () => Promise<void>;
+  verifyingSasPay?: boolean;
   lang: Lang;
   onToast: (msg: string, tone?: 'info' | 'success' | 'error') => void;
   // Active-mode actions
@@ -317,6 +357,14 @@ export function PaymentMethodWorkspace({
   onSelectBeneficiary,
   onSwitchMethod,
   notices,
+  saspayConfig,
+  providerEnvironment,
+  providerCheckoutId,
+  providerStatusRaw,
+  onLaunchSasPay,
+  launchingSasPay = false,
+  onVerifySasPay,
+  verifyingSasPay = false,
   lang,
   onToast,
   onMarkInitiated,
@@ -386,7 +434,14 @@ export function PaymentMethodWorkspace({
 
   const canSubmitProof =
     mode === 'active' &&
+    method !== 'saspay' &&
     ['pending', 'initiated', 'processing', 'failed'].includes(paymentStatus);
+
+  const saspayEnv =
+    providerEnvironment === 'live' || providerEnvironment === 'sandbox'
+      ? providerEnvironment
+      : saspayConfig?.environment || 'sandbox';
+  const saspayConfigured = saspayConfig ? saspayConfig.configured : true;
 
   const statusMeta = paymentStatusMeta(paymentStatus, lang);
 
@@ -413,6 +468,200 @@ export function PaymentMethodWorkspace({
 
   return (
     <div className="space-y-5">
+      {/* ===================================================================
+       * 0. SASPAY HOSTED CHECKOUT GATEWAY
+       * =================================================================== */}
+      {method === 'saspay' && (
+        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
+          <div className="px-6 py-5 bg-gradient-to-r from-[#0B1537] to-[#13255B] text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <span className="w-11 h-11 rounded-xl bg-emerald-500/20 border border-emerald-400/35 text-emerald-300 inline-flex items-center justify-center shrink-0">
+                <Zap className="w-5 h-5" />
+              </span>
+              <div>
+                <p className="text-[11px] font-medium text-emerald-300">
+                  {lang === 'fr'
+                    ? `Passerelle SasPay · ${saspayEnv === 'live' ? 'Production' : 'Sandbox'}`
+                    : `SasPay Gateway · ${saspayEnv === 'live' ? 'Live' : 'Sandbox'}`}
+                </p>
+                <h3 className="font-display text-lg font-bold">
+                  {lang === 'fr'
+                    ? 'Paiement sécurisé en ligne via SasPay'
+                    : 'Secure online payment via SasPay'}
+                </h3>
+              </div>
+            </div>
+            <div className="text-left sm:text-right">
+              <p className="text-[11px] text-blue-200">
+                {lang === 'fr' ? 'Montant exact à régler' : 'Exact total due'}
+              </p>
+              <p className="font-mono text-xl font-extrabold tabular-nums">
+                {formatXaf(amount, lang)}
+              </p>
+            </div>
+          </div>
+
+          <div className="p-6 space-y-5">
+            {!saspayConfigured && (
+              <div className="p-4 rounded-xl border border-amber-200 bg-amber-50 flex items-start gap-3 text-xs text-amber-950">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="space-y-1.5">
+                  <p className="font-bold">
+                    {lang === 'fr'
+                      ? 'Passerelle SasPay temporairement indisponible'
+                      : 'SasPay gateway temporarily unavailable'}
+                  </p>
+                  <p className="leading-relaxed">
+                    {lang === 'fr'
+                      ? 'La passerelle SasPay n’est pas encore activée sur le serveur. Vous pouvez choisir Airtel Money, Moov Money ou le virement bancaire en attendant.'
+                      : 'The SasPay payment gateway is not enabled on the server yet. Please select a manual payment method meanwhile.'}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {saspayConfigured && saspayEnv === 'sandbox' && (
+              <div className="p-3.5 rounded-xl border border-blue-200 bg-[#EFF6FF] flex items-start gap-2.5 text-xs text-[#102A56]">
+                <Info className="w-4 h-4 text-[#2563EB] shrink-0 mt-0.5" />
+                <p className="leading-relaxed">
+                  {lang === 'fr'
+                    ? 'Environnement SasPay Sandbox actif : les règlements passent par l’espace de test SasPay sans débit réel.'
+                    : 'SasPay Sandbox environment active: transactions use test mode without real charges.'}
+                </p>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200">
+                <p className="text-[11px] text-slate-500">
+                  {lang === 'fr' ? 'Montant initial' : 'Subtotal'}
+                </p>
+                <p className="font-mono font-bold text-[#0B1537] mt-0.5">
+                  {formatXaf(baseAmount, lang)}
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200">
+                <p className="text-[11px] text-slate-500">
+                  {lang === 'fr'
+                    ? `Frais (${(feeRateBps / 100).toFixed(1)} %)`
+                    : `Service fee (${(feeRateBps / 100).toFixed(1)}%)`}
+                </p>
+                <p className="font-mono font-bold text-[#A9833C] mt-0.5">
+                  {formatXaf(serviceFeeAmount, lang)}
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200">
+                <p className="text-[11px] text-slate-500">
+                  {lang === 'fr' ? 'Confirmation' : 'Confirmation'}
+                </p>
+                <p className="font-semibold text-emerald-700 mt-0.5">
+                  {lang === 'fr' ? 'Automatique (Webhook & API)' : 'Automatic (Webhook & API)'}
+                </p>
+              </div>
+            </div>
+
+            {mode === 'preview' ? (
+              <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 space-y-2 text-xs text-slate-600">
+                <p className="font-bold text-[#0B1537]">
+                  {lang === 'fr' ? 'Déroulement du paiement SasPay' : 'How SasPay checkout works'}
+                </p>
+                <ol className="space-y-1.5 list-decimal list-inside leading-relaxed">
+                  <li>
+                    {lang === 'fr'
+                      ? 'Validez votre commande pour ouvrir votre page de paiement sécurisée SasPay.'
+                      : 'Confirm your order to open your secure SasPay hosted checkout page.'}
+                  </li>
+                  <li>
+                    {lang === 'fr'
+                      ? 'Réglez par Mobile Money ou carte bancaire directement sur SasPay.'
+                      : 'Pay using Mobile Money or bank card directly on SasPay.'}
+                  </li>
+                  <li>
+                    {lang === 'fr'
+                      ? 'Dès confirmation vérifiée par notre serveur, vos formations ou téléchargements sont immédiatement débloqués.'
+                      : 'Once server-verified, your courses or downloads unlock immediately.'}
+                  </li>
+                </ol>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {providerCheckoutId && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                    <CopyableField
+                      lang={lang}
+                      label={lang === 'fr' ? 'Session SasPay' : 'SasPay session'}
+                      value={providerCheckoutId}
+                      onCopied={handleCopied}
+                    />
+                    <CopyableField
+                      lang={lang}
+                      label={lang === 'fr' ? 'Dernier statut prestataire' : 'Last provider status'}
+                      value={providerStatusRaw || 'PENDING'}
+                      onCopied={handleCopied}
+                    />
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-3">
+                  {onLaunchSasPay && (
+                    <button
+                      type="button"
+                      disabled={launchingSasPay || !saspayConfigured}
+                      onClick={() => void onLaunchSasPay()}
+                      className="h-11 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold inline-flex items-center gap-2 shadow-xs transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <ExternalLink className="w-4 h-4" />
+                      <span>
+                        {launchingSasPay
+                          ? lang === 'fr'
+                            ? 'Redirection vers SasPay...'
+                            : 'Redirecting to SasPay...'
+                          : providerCheckoutId
+                            ? lang === 'fr'
+                              ? 'Reprendre le paiement sur SasPay'
+                              : 'Resume payment on SasPay'
+                            : lang === 'fr'
+                              ? 'Payer maintenant avec SasPay'
+                              : 'Pay now with SasPay'}
+                      </span>
+                    </button>
+                  )}
+
+                  {onVerifySasPay && providerCheckoutId && (
+                    <button
+                      type="button"
+                      disabled={verifyingSasPay || !saspayConfigured}
+                      onClick={() => void onVerifySasPay()}
+                      className="h-11 px-4 rounded-xl border border-slate-300 bg-white hover:border-[#2563EB] hover:text-[#2563EB] text-[#0B1537] text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${verifyingSasPay ? 'animate-spin' : ''}`} />
+                      <span>
+                        {verifyingSasPay
+                          ? lang === 'fr'
+                            ? 'Vérification auprès de SasPay...'
+                            : 'Checking with SasPay...'
+                          : lang === 'fr'
+                            ? 'Vérifier le paiement SasPay'
+                            : 'Verify SasPay payment'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                <p className="text-[11px] text-slate-500 flex items-start gap-1.5 leading-relaxed">
+                  <ShieldCheck className="w-4 h-4 text-[#C5A059] shrink-0 mt-0.5" />
+                  <span>
+                    {lang === 'fr'
+                      ? 'La confirmation finale est validée exclusivement côté serveur après retour API SasPay ou webhook HMAC signé — aucun justificatif manuel n’est requis.'
+                      : 'Final confirmation is strictly server-verified via SasPay API or signed webhook — no manual receipt upload required.'}
+                  </span>
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* ===================================================================
        * A. VIREMENT BANCAIRE
        * =================================================================== */}

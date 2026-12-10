@@ -1,6 +1,12 @@
 export type Lang = 'fr' | 'en';
 export type UserRole = 'admin' | 'instructor' | 'student' | 'customer';
-export type PaymentMethod = 'airtel_money' | 'moov_money' | 'bank_card' | 'bank_transfer' | 'other';
+export type PaymentMethod =
+  | 'saspay'
+  | 'airtel_money'
+  | 'moov_money'
+  | 'bank_card'
+  | 'bank_transfer'
+  | 'other';
 export type PaymentStatus =
   | 'pending'
   | 'initiated'
@@ -193,6 +199,11 @@ export interface PaymentRecord {
   beneficiaryId?: number | null;
   beneficiaryLabel?: string | null;
   provider: string;
+  providerEnvironment?: 'manual' | 'sandbox' | 'live';
+  providerReference?: string | null;
+  providerCheckoutId?: string | null;
+  providerCheckoutUrl?: string | null;
+  providerStatusRaw?: string | null;
   transactionReference: string;
   clientProofReference: string | null;
   clientProofNote: string | null;
@@ -370,7 +381,13 @@ export interface CheckoutConfigResponse {
     bank_transfer: number;
     mobile_money: number;
     bank_card: number;
+    saspay?: number;
     other: number;
+  };
+  saspay?: {
+    configured: boolean;
+    webhookConfigured: boolean;
+    environment: 'sandbox' | 'live';
   };
 }
 
@@ -570,7 +587,7 @@ export interface AdminClientDetail {
 export type AnalyticsPeriod = 'today' | 'week' | 'month' | 'quarter' | 'year' | 'custom';
 
 export interface ConfiguredPaymentMethodStat {
-  key: 'airtel_money' | 'moov_money' | 'bank_transfer' | 'bank_card' | 'paypal';
+  key: 'saspay' | 'airtel_money' | 'moov_money' | 'bank_transfer' | 'bank_card' | 'paypal';
   label: string;
   configured: boolean;
   verified: boolean;

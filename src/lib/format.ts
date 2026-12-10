@@ -61,6 +61,10 @@ export function buildWhatsAppUrl(phoneRaw: string | null | undefined, message?: 
 
 export function paymentMethodLabel(method: PaymentMethod | string, lang: Lang = 'fr'): string {
   const map: Record<string, { fr: string; en: string }> = {
+    saspay: {
+      fr: 'SasPay (Mobile Money & Carte en ligne)',
+      en: 'SasPay (Online Mobile Money & Card)',
+    },
     airtel_money: { fr: 'Airtel Money (Mobile Money)', en: 'Airtel Money (Mobile Money)' },
     moov_money: { fr: 'Moov Money (Mobile Money)', en: 'Moov Money (Mobile Money)' },
     bank_card: { fr: 'Carte bancaire (agrégateur à venir)', en: 'Bank card (aggregator pending)' },

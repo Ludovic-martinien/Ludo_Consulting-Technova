@@ -67,10 +67,13 @@ export function OrderPaymentPage({ reference }: { reference: string }) {
   const [showMethodSwitcher, setShowMethodSwitcher] = useState(false);
   const [selectedBeneficiaryId, setSelectedBeneficiaryId] = useState<number | null>(null);
   const [initiating, setInitiating] = useState(false);
+  const [launchingSasPay, setLaunchingSasPay] = useState(false);
+  const [verifyingSasPay, setVerifyingSasPay] = useState(false);
   const [submittingProof, setSubmittingProof] = useState(false);
   const [downloadingId, setDownloadingId] = useState<number | null>(null);
 
   const prevStatusRef = useRef<PaymentStatus | null>(null);
+  const saspayReturnCheckedRef = useRef<string | null>(null);
 
   const fetchTracking = useCallback(
     async (opts?: { silent?: boolean }) => {
@@ -283,6 +286,112 @@ export function OrderPaymentPage({ reference }: { reference: string }) {
       setSubmittingProof(false);
     }
   };
+
+  const handleLaunchSasPay = async () => {
+    if (!tracking) return;
+    setLaunchingSasPay(true);
+    try {
+      const res = await apiFetch<{
+        checkoutUrl: string;
+        tracking?: PaymentTrackingResponse;
+      }>(`/api/payments/${tracking.payment.id}/saspay/checkout`, {
+        method: 'POST',
+        requireAuth: true,
+        body: JSON.stringify({}),
+      });
+      if (res.tracking) {
+        setTracking(res.tracking);
+        prevStatusRef.current = res.tracking.payment.paymentStatus;
+      }
+      if (res.checkoutUrl) {
+        window.location.assign(res.checkoutUrl);
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : lang === 'fr'
+            ? 'Impossible d’ouvrir la page de paiement SasPay.'
+            : 'Unable to open SasPay checkout.',
+        'error'
+      );
+      setLaunchingSasPay(false);
+    }
+  };
+
+  const handleVerifySasPay = useCallback(
+    async (paymentIdOverride?: number, fromReturn = false) => {
+      const targetId = paymentIdOverride ?? tracking?.payment.id;
+      if (!targetId) return;
+      setVerifyingSasPay(true);
+      try {
+        const res = await apiFetch<{
+          changed: boolean;
+          status: PaymentStatus;
+          providerStatusRaw: string;
+          tracking: PaymentTrackingResponse;
+        }>(`/api/payments/${targetId}/saspay/verify`, {
+          method: 'POST',
+          requireAuth: true,
+          body: JSON.stringify({}),
+        });
+        setTracking(res.tracking);
+        prevStatusRef.current = res.tracking.payment.paymentStatus;
+        setLastSyncedAt(new Date());
+
+        if (res.status === 'paid') {
+          showToast(
+            lang === 'fr'
+              ? 'Paiement SasPay confirmé ! Votre accès est désormais débloqué.'
+              : 'SasPay payment confirmed! Access is now unlocked.',
+            'success'
+          );
+        } else if (res.status === 'failed' || res.status === 'cancelled' || res.status === 'expired') {
+          showToast(
+            lang === 'fr'
+              ? `Paiement SasPay non confirmé (${res.providerStatusRaw || res.status}).`
+              : `SasPay payment not confirmed (${res.providerStatusRaw || res.status}).`,
+            'error'
+          );
+        } else if (fromReturn || !res.changed) {
+          showToast(
+            lang === 'fr'
+              ? `Statut SasPay vérifié (${res.providerStatusRaw || 'PENDING'}) : en attente de confirmation définitive.`
+              : `SasPay status checked (${res.providerStatusRaw || 'PENDING'}): awaiting confirmation.`,
+            'info'
+          );
+        }
+      } catch (err) {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : lang === 'fr'
+              ? 'Impossible de vérifier le paiement auprès de SasPay.'
+              : 'Unable to verify SasPay payment status.',
+          'error'
+        );
+      } finally {
+        setVerifyingSasPay(false);
+      }
+    },
+    [apiFetch, lang, showToast, tracking?.payment.id]
+  );
+
+  // Automatic server-side verification when returning from SasPay hosted checkout
+  useEffect(() => {
+    if (!profile || !tracking?.payment.id) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('gateway') !== 'saspay') return;
+    const key = `${reference}:${tracking.payment.id}`;
+    if (saspayReturnCheckedRef.current === key) return;
+    saspayReturnCheckedRef.current = key;
+
+    window.history.replaceState({}, '', window.location.pathname);
+
+    if (tracking.payment.paymentStatus !== 'paid') {
+      void handleVerifySasPay(tracking.payment.id, true);
+    }
+  }, [profile, reference, tracking?.payment.id, tracking?.payment.paymentStatus, handleVerifySasPay]);
 
   const handleDownloadProduct = async (productId: number) => {
     setDownloadingId(productId);
@@ -697,6 +806,7 @@ export function OrderPaymentPage({ reference }: { reference: string }) {
                               }}
                               lang={lang}
                               disabled={initiating}
+                              saspayConfig={config?.saspay}
                             />
                           </div>
                         )}
@@ -777,6 +887,15 @@ export function OrderPaymentPage({ reference }: { reference: string }) {
                       onSelectBeneficiary={(id) => setSelectedBeneficiaryId(id)}
                       onSwitchMethod={canSwitchMethod ? (m) => void handleSwitchMethod(m) : undefined}
                       notices={config?.notices}
+                      saspayConfig={config?.saspay}
+                      providerEnvironment={payment.providerEnvironment}
+                      providerCheckoutId={payment.providerCheckoutId}
+                      providerCheckoutUrl={payment.providerCheckoutUrl}
+                      providerStatusRaw={payment.providerStatusRaw}
+                      onLaunchSasPay={handleLaunchSasPay}
+                      launchingSasPay={launchingSasPay}
+                      onVerifySasPay={() => handleVerifySasPay()}
+                      verifyingSasPay={verifyingSasPay}
                       lang={lang}
                       onToast={showToast}
                       onMarkInitiated={handleMarkInitiated}

@@ -65,8 +65,12 @@ services:
       - key: DATABASE_URL
         sync: false
 
-      # Variables optionnelles (à renseigner uniquement si vous activez ces modules)
+      # Variables optionnelles / Passerelle SasPay (jamais stockées dans GitHub)
       - key: GEMINI_API_KEY
+        sync: false
+      - key: SASPAY_SECRET_KEY
+        sync: false
+      - key: SASPAY_API_BASE_URL
         sync: false
       - key: SASPAY_WEBHOOK_SECRET
         sync: false
