@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { sanitizeHref } from '../lib/format';
 
 interface BrandMarkProps {
@@ -23,6 +23,11 @@ export function BrandMark({
   const [imgError, setImgError] = useState(false);
   const customLogo = sanitizeHref(logoUrl);
   const defaultLogo = inverted ? '/assets/ludo-emblem-dark.png' : '/assets/ludo-emblem-light.png';
+
+  useEffect(() => {
+    setImgError(false);
+  }, [customLogo]);
+
   const activeSrc = customLogo && !imgError ? customLogo : defaultLogo;
 
   const imgHeightClass =

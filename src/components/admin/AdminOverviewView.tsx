@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   AlertCircle,
@@ -232,12 +233,19 @@ function DeltaText({ pct, fallback }: { pct: number | null | undefined; fallback
 function UserAvatarChip({ name, avatarUrl }: { name: string; avatarUrl?: string | null }) {
   const parts = (name || 'C').trim().split(/\s+/);
   const initials = ((parts[0]?.[0] || 'C') + (parts[1]?.[0] || '')).toUpperCase();
-  if (avatarUrl) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [avatarUrl]);
+
+  if (avatarUrl && !imgFailed) {
     return (
       <img
         src={avatarUrl}
         alt={name}
         referrerPolicy="no-referrer"
+        onError={() => setImgFailed(true)}
         className="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0"
       />
     );

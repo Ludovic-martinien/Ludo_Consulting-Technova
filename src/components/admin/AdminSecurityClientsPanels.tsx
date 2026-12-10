@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowUpDown,
@@ -66,12 +66,19 @@ function AvatarInitials({
   const parts = source.split(/\s+/).filter(Boolean);
   const initials =
     parts.length >= 2 ? `${parts[0][0]}${parts[1][0]}`.toUpperCase() : source.slice(0, 2).toUpperCase();
-  if (avatarUrl) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [avatarUrl]);
+
+  if (avatarUrl && !imgFailed) {
     return (
       <img
         src={avatarUrl}
         alt={source}
         referrerPolicy="no-referrer"
+        onError={() => setImgFailed(true)}
         className={`${dim} rounded-full object-cover border border-slate-200 shrink-0`}
       />
     );

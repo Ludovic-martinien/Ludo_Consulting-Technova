@@ -1,6 +1,7 @@
+import { useState } from 'react';
 import { ArrowRight, Landmark, Minus, Package, Plus, ShieldCheck, Smartphone, Trash2, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { formatXaf } from '../lib/format';
+import { formatXaf, sanitizeHref } from '../lib/format';
 import { pickLang } from '../lib/i18n';
 
 export function CartDrawer() {
@@ -15,6 +16,7 @@ export function CartDrawer() {
     t,
     navigate,
   } = useApp();
+  const [failedThumbIds, setFailedThumbIds] = useState<Record<number, string>>({});
 
   if (!cartOpen) return null;
 
@@ -85,17 +87,25 @@ export function CartDrawer() {
                     key={item.product.id}
                     className="py-4 first:pt-0 flex items-start justify-between gap-3.5"
                   >
-                    {item.product.imageUrl ? (
-                      <img
-                        src={item.product.imageUrl}
-                        alt={pickLang(lang, item.product.title, item.product.titleEn)}
-                        className="w-14 h-14 rounded-xl object-cover border border-slate-200 bg-slate-100 shrink-0"
-                      />
-                    ) : (
-                      <span className="w-14 h-14 rounded-xl bg-[#EFF6FF] border border-blue-100 text-[#2563EB] inline-flex items-center justify-center shrink-0">
-                        <Package className="w-5 h-5" />
-                      </span>
-                    )}
+                    {(() => {
+                      const thumbSrc = sanitizeHref(item.product.imageUrl);
+                      const isBroken = !thumbSrc || failedThumbIds[item.product.id] === thumbSrc;
+                      return !isBroken ? (
+                        <img
+                          src={thumbSrc}
+                          alt={pickLang(lang, item.product.title, item.product.titleEn)}
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setFailedThumbIds((prev) => ({ ...prev, [item.product.id]: thumbSrc }))
+                          }
+                          className="w-14 h-14 rounded-xl object-cover border border-slate-200 bg-slate-100 shrink-0"
+                        />
+                      ) : (
+                        <span className="w-14 h-14 rounded-xl bg-[#EFF6FF] border border-blue-100 text-[#2563EB] inline-flex items-center justify-center shrink-0">
+                          <Package className="w-5 h-5" />
+                        </span>
+                      );
+                    })()}
                     <div className="min-w-0 flex-1">
                       <p className="text-[11px] text-slate-500 truncate">{item.product.category}</p>
                       <h3 className="text-sm font-semibold text-[#0B1537] leading-snug mt-0.5">

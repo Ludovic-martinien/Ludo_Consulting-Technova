@@ -170,11 +170,16 @@ function LearnerAvatar({
   const safeSrc =
     avatarUrl && (avatarUrl.startsWith('https://') || avatarUrl.startsWith('/')) ? avatarUrl : '';
 
+  useEffect(() => {
+    setImgFailed(false);
+  }, [safeSrc]);
+
   if (safeSrc && !imgFailed) {
     return (
       <img
         src={safeSrc}
         alt={fullName}
+        referrerPolicy="no-referrer"
         onError={() => setImgFailed(true)}
         className={`${dims} rounded-xl object-cover border border-slate-200 shrink-0 bg-slate-100`}
       />

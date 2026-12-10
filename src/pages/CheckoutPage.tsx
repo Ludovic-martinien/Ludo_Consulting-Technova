@@ -18,7 +18,7 @@ import {
   PaymentMethodSelector,
   PaymentMethodWorkspace,
 } from '../components/checkout/PaymentMethodPanels';
-import { formatXaf, paymentMethodLabel } from '../lib/format';
+import { formatXaf, paymentMethodLabel, sanitizeHref } from '../lib/format';
 import { pickLang } from '../lib/i18n';
 import type {
   CheckoutConfigResponse,
@@ -54,6 +54,7 @@ export function CheckoutPage() {
   const [feeBreakdown, setFeeBreakdown] = useState<CheckoutFeeBreakdown | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [failedThumbIds, setFailedThumbIds] = useState<Record<number, string>>({});
 
   // Load real checkout beneficiaries & notices
   useEffect(() => {
@@ -301,17 +302,25 @@ export function CheckoutPage() {
                       className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
                     >
                       <div className="flex items-start gap-4 min-w-0 flex-1">
-                        {item.product.imageUrl ? (
-                          <img
-                            src={item.product.imageUrl}
-                            alt={pickLang(lang, item.product.title, item.product.titleEn)}
-                            className="w-16 h-16 rounded-xl object-cover border border-slate-200 bg-slate-100 shrink-0"
-                          />
-                        ) : (
-                          <span className="w-16 h-16 rounded-xl bg-[#EFF6FF] border border-blue-100 text-[#2563EB] inline-flex items-center justify-center shrink-0">
-                            <Package className="w-6 h-6" />
-                          </span>
-                        )}
+                        {(() => {
+                          const thumbSrc = sanitizeHref(item.product.imageUrl);
+                          const isBroken = !thumbSrc || failedThumbIds[item.product.id] === thumbSrc;
+                          return !isBroken ? (
+                            <img
+                              src={thumbSrc}
+                              alt={pickLang(lang, item.product.title, item.product.titleEn)}
+                              referrerPolicy="no-referrer"
+                              onError={() =>
+                                setFailedThumbIds((prev) => ({ ...prev, [item.product.id]: thumbSrc }))
+                              }
+                              className="w-16 h-16 rounded-xl object-cover border border-slate-200 bg-slate-100 shrink-0"
+                            />
+                          ) : (
+                            <span className="w-16 h-16 rounded-xl bg-[#EFF6FF] border border-blue-100 text-[#2563EB] inline-flex items-center justify-center shrink-0">
+                              <Package className="w-6 h-6" />
+                            </span>
+                          );
+                        })()}
                         <div className="min-w-0">
                           <p className="text-[11px] font-medium text-slate-500">
                             {item.product.category}

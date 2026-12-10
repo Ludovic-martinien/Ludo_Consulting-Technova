@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { sanitizeHref } from '../lib/format';
 
 interface MediaFrameProps {
@@ -20,6 +20,10 @@ export function MediaFrame({
 }: MediaFrameProps) {
   const [failed, setFailed] = useState(false);
   const safeSrc = sanitizeHref(src);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [safeSrc]);
 
   if (!safeSrc || failed) {
     return (
