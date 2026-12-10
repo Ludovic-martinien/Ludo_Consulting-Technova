@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, Download, FileText, ShieldCheck, ShoppingBag } from 'lucide-react';
+import { motion, useReducedMotion } from 'motion/react';
 import { useApp } from '../context/AppContext';
 import { MediaFrame } from '../components/MediaFrame';
+import { pickAssetAlt, resolveProductImage } from '../config/imageAssets';
 import { formatXaf } from '../lib/format';
 import { resolveApiUrl } from '../lib/apiUrl';
 import { pickLang } from '../lib/i18n';
@@ -9,6 +11,7 @@ import type { Product } from '../types/platform';
 
 export function ProductDetailPage({ slug }: { slug: string }) {
   const { navigate, lang, t, addToCart, setCartOpen, apiFetch, profile, showToast, settings } = useApp();
+  const prefersReducedMotion = useReducedMotion();
   const [product, setProduct] = useState<Product | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -100,13 +103,27 @@ export function ProductDetailPage({ slug }: { slug: string }) {
           {lang === 'fr' ? 'Retour à Ludo Digital Market' : 'Back to Ludo Digital Market'}
         </button>
 
-        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
+        <motion.div
+          initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.35, ease: 'easeOut' }}
+          className="bg-white border border-slate-200 rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch shadow-xs"
+        >
           <div className="lg:col-span-6">
-            <MediaFrame
-              src={product.imageUrl}
-              alt={product.title}
-              aspectClass="aspect-[4/3] lg:aspect-auto lg:h-full"
-            />
+            {(() => {
+              const productImg = resolveProductImage(product);
+              return (
+                <MediaFrame
+                  src={productImg.src}
+                  alt={pickAssetAlt(productImg, lang, pickLang(lang, product.title, product.titleEn))}
+                  width={productImg.width}
+                  height={productImg.height}
+                  priority
+                  hoverZoom
+                  aspectClass="aspect-[4/3] lg:aspect-auto lg:h-full"
+                />
+              );
+            })()}
           </div>
 
           <div className="lg:col-span-6 p-7 sm:p-10 flex flex-col justify-between gap-8">
@@ -194,7 +211,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
               </div>
             </div>
           </div>
-        </div>
+        </motion.div>
       </div>
     </div>
   );

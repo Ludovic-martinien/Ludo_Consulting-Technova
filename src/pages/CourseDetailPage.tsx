@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { MediaFrame } from '../components/MediaFrame';
+import { pickAssetAlt, resolveCourseImage } from '../config/imageAssets';
 import { enrollmentStatusLabel, formatDate, formatXaf, paymentStatusMeta } from '../lib/format';
 import { resolveApiUrl } from '../lib/apiUrl';
 import { pickLang } from '../lib/i18n';
@@ -342,7 +343,20 @@ export function CourseDetailPage({ slug }: { slug: string }) {
         {/* Sticky Enrollment Sidebar */}
         <aside className="lg:col-span-4">
           <div className="lg:sticky lg:top-24 bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <MediaFrame src={course.coverImage} alt={course.title} aspectClass="aspect-[16/10]" />
+            {(() => {
+              const coverMeta = resolveCourseImage(course);
+              return (
+                <MediaFrame
+                  src={coverMeta.src}
+                  alt={pickAssetAlt(coverMeta, lang, pickLang(lang, course.title, course.titleEn))}
+                  width={coverMeta.width}
+                  height={coverMeta.height}
+                  priority
+                  hoverZoom
+                  aspectClass="aspect-[16/10]"
+                />
+              );
+            })()}
             <div className="p-6 space-y-5">
               <div className="space-y-1">
                 <p className="text-xs text-slate-500">

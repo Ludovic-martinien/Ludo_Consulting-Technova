@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowRight, Calendar, Check, MessageCircle, ShoppingBag } from 'lucide-react';
+import { motion, useReducedMotion } from 'motion/react';
 import { useApp } from '../context/AppContext';
 import { MediaFrame } from '../components/MediaFrame';
+import {
+  pickAssetAlt,
+  resolveCourseImage,
+  resolveProductImage,
+  SECTION_IMAGES,
+} from '../config/imageAssets';
 import {
   CatalogErrorBanner,
   classifyCatalogNetworkError,
@@ -27,6 +34,7 @@ interface HomePayload {
 
 export function HomePage() {
   const { navigate, lang, t, settings: ctxSettings, addToCart, setCartOpen } = useApp();
+  const prefersReducedMotion = useReducedMotion();
   const [data, setData] = useState<HomePayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [retrying, setRetrying] = useState(false);
@@ -105,7 +113,12 @@ export function HomePage() {
       <section className="bg-[#0B132B] text-white">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-14 pb-16 lg:pt-20 lg:pb-20">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
-            <div className="lg:col-span-6 flex flex-col justify-between py-1">
+            <motion.div
+              initial={prefersReducedMotion ? false : { opacity: 0, y: 14 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.4, ease: 'easeOut' }}
+              className="lg:col-span-6 flex flex-col justify-between py-1"
+            >
               <div className="space-y-6">
                 <div className="flex items-center gap-3 text-xs font-medium tracking-wide text-[#C5A059]">
                   <span>{slogan || 'Innover - Développer - Réussir'}</span>
@@ -147,19 +160,28 @@ export function HomePage() {
                   ? 'LUDO_CONSULTING-TECHNOVA · Paiement manuel sécurisé (Airtel Money, Moov Money, virement) · Devise : FCFA (XAF)'
                   : 'LUDO_CONSULTING-TECHNOVA · Verified manual payments (Airtel Money, Moov Money, transfer) · Currency: FCFA (XAF)'}
               </p>
-            </div>
+            </motion.div>
 
-            <div className="lg:col-span-6 flex">
+            <motion.div
+              initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.985 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{ duration: 0.45, delay: 0.08, ease: 'easeOut' }}
+              className="lg:col-span-6 flex"
+            >
               <div className="w-full rounded-xl overflow-hidden border border-white/10 lg:min-h-[420px]">
                 <MediaFrame
-                  src={BRAND_MEDIA.techEngineers}
-                  alt="Jeunes ingénieurs logiciels et consultants IA gabonais dans les bureaux modernes de LUDO_CONSULTING à Libreville"
+                  src={SECTION_IMAGES.hero.src}
+                  alt={lang === 'fr' ? SECTION_IMAGES.hero.altFr : SECTION_IMAGES.hero.altEn}
                   fallbackLabel="LUDO_CONSULTING-TECHNOVA — Studio Numérique"
+                  width={SECTION_IMAGES.hero.width}
+                  height={SECTION_IMAGES.hero.height}
+                  priority
+                  hoverZoom
                   aspectClass="aspect-[16/9] lg:aspect-auto lg:h-full"
                   imgClassName="object-[center_18%]"
                 />
               </div>
-            </div>
+            </motion.div>
           </div>
 
           {/* 4-column structural overview strip below hero split */}
@@ -223,7 +245,13 @@ export function HomePage() {
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Pole A: Ludo Academy (Primary wider column) */}
-          <article className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-8 flex flex-col justify-between">
+          <motion.article
+            initial={prefersReducedMotion ? false : { opacity: 0, y: 16 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true, amount: 0.12 }}
+            transition={{ duration: 0.35, ease: 'easeOut' }}
+            className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-8 flex flex-col justify-between transition-shadow duration-200 hover:shadow-md"
+          >
             <div className="space-y-4">
               <div className="flex items-center justify-between text-xs text-slate-500">
                 <span className="font-mono text-[#A9833C] font-medium">01. Ludo Academy</span>
@@ -241,8 +269,11 @@ export function HomePage() {
               </p>
               <div className="pt-2">
                 <MediaFrame
-                  src={BRAND_MEDIA.academyCohort}
-                  alt="Jeunes apprenants gabonais en session de formation programmation et IA à Libreville"
+                  src={SECTION_IMAGES.academyCohort.src}
+                  alt={lang === 'fr' ? SECTION_IMAGES.academyCohort.altFr : SECTION_IMAGES.academyCohort.altEn}
+                  width={SECTION_IMAGES.academyCohort.width}
+                  height={SECTION_IMAGES.academyCohort.height}
+                  hoverZoom
                   aspectClass="aspect-[16/9]"
                   className="rounded-lg"
                   imgClassName="object-[center_18%]"
@@ -262,7 +293,7 @@ export function HomePage() {
                 <ArrowRight className="w-4 h-4" />
               </button>
             </div>
-          </article>
+          </motion.article>
 
           <div className="lg:col-span-6 grid grid-cols-1 gap-6">
             {/* Pole B: Ludo Digital Solutions */}
@@ -342,12 +373,20 @@ export function HomePage() {
           ) : featured ? (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
               <div className="lg:col-span-5 flex flex-col">
-                <MediaFrame
-                  src={featured.coverImage}
-                  alt={featured.title}
-                  aspectClass="aspect-[4/3] lg:aspect-auto lg:h-full"
-                  className="rounded-xl border border-slate-200"
-                />
+                {(() => {
+                  const featuredImg = resolveCourseImage(featured);
+                  return (
+                    <MediaFrame
+                      src={featuredImg.src}
+                      alt={pickAssetAlt(featuredImg, lang, pickLang(lang, featured.title, featured.titleEn))}
+                      width={featuredImg.width}
+                      height={featuredImg.height}
+                      hoverZoom
+                      aspectClass="aspect-[4/3] lg:aspect-auto lg:h-full"
+                      className="rounded-xl border border-slate-200"
+                    />
+                  );
+                })()}
               </div>
               <div className="lg:col-span-7 flex flex-col justify-between space-y-6">
                 <div className="space-y-4">
@@ -488,71 +527,80 @@ export function HomePage() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-            {(data?.featuredProducts || []).map((product) => (
-              <article
-                key={product.id}
-                className="bg-[#F8FAFC] border border-slate-200 rounded-xl overflow-hidden flex flex-col justify-between"
-              >
-                <div>
-                  <a
-                    href={`/market/${product.slug}`}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      navigate(`/market/${product.slug}`);
-                    }}
-                    className="block"
-                  >
-                    <MediaFrame
-                      src={product.imageUrl}
-                      alt={product.title}
-                      aspectClass="aspect-[4/3]"
-                      imgClassName="hover:scale-[1.02] transition-transform duration-200"
-                    />
-                  </a>
-                  <div className="p-5 space-y-2">
-                    <p className="text-xs text-slate-500 truncate">
-                      {product.category} · {product.fileFormat}
-                    </p>
-                    <h3 className="text-[15px] font-semibold text-[#0B132B] leading-snug">
-                      <a
-                        href={`/market/${product.slug}`}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          navigate(`/market/${product.slug}`);
-                        }}
-                        className="hover:text-[#2563EB] transition-colors"
-                      >
-                        {pickLang(lang, product.title, product.titleEn)}
-                      </a>
-                    </h3>
-                  </div>
-                </div>
-                <div className="px-5 pb-5 pt-3 border-t border-slate-200/80 flex items-center justify-between gap-2">
+            {(data?.featuredProducts || []).map((product, idx) => {
+              const productImg = resolveProductImage(product);
+              return (
+                <motion.article
+                  key={product.id}
+                  initial={prefersReducedMotion ? false : { opacity: 0, y: 14 }}
+                  whileInView={{ opacity: 1, y: 0 }}
+                  viewport={{ once: true, amount: 0.1 }}
+                  transition={{ duration: 0.3, delay: idx * 0.05, ease: 'easeOut' }}
+                  className="bg-[#F8FAFC] border border-slate-200 rounded-xl overflow-hidden flex flex-col justify-between transition-shadow duration-200 hover:shadow-md"
+                >
                   <div>
-                    <p className="text-sm font-mono font-bold tabular-nums text-[#0B132B]">
-                      {formatXaf(product.price, lang)}
-                    </p>
-                    {product.isDemo && (
-                      <p className="text-[11px] text-slate-500">
-                        {lang === 'fr' ? 'Prix démo modifiable' : 'Editable demo price'}
+                    <a
+                      href={`/market/${product.slug}`}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        navigate(`/market/${product.slug}`);
+                      }}
+                      className="block"
+                    >
+                      <MediaFrame
+                        src={productImg.src}
+                        alt={pickAssetAlt(productImg, lang, pickLang(lang, product.title, product.titleEn))}
+                        width={productImg.width}
+                        height={productImg.height}
+                        hoverZoom
+                        aspectClass="aspect-[4/3]"
+                      />
+                    </a>
+                    <div className="p-5 space-y-2">
+                      <p className="text-xs text-slate-500 truncate">
+                        {product.category} · {product.fileFormat}
                       </p>
-                    )}
+                      <h3 className="text-[15px] font-semibold text-[#0B132B] leading-snug">
+                        <a
+                          href={`/market/${product.slug}`}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            navigate(`/market/${product.slug}`);
+                          }}
+                          className="hover:text-[#2563EB] transition-colors"
+                        >
+                          {pickLang(lang, product.title, product.titleEn)}
+                        </a>
+                      </h3>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      addToCart(product);
-                      setCartOpen(true);
-                    }}
-                    aria-label={`${t.addToCart} : ${product.title}`}
-                    className="inline-flex items-center justify-center h-9 px-3 text-xs font-medium text-white bg-[#0B132B] hover:bg-[#2563EB] rounded-lg transition-colors cursor-pointer shrink-0"
-                  >
-                    <ShoppingBag className="w-3.5 h-3.5 mr-1.5" />
-                    {lang === 'fr' ? 'Ajouter' : 'Add'}
-                  </button>
-                </div>
-              </article>
-            ))}
+                  <div className="px-5 pb-5 pt-3 border-t border-slate-200/80 flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-mono font-bold tabular-nums text-[#0B132B]">
+                        {formatXaf(product.price, lang)}
+                      </p>
+                      {product.isDemo && (
+                        <p className="text-[11px] text-slate-500">
+                          {lang === 'fr' ? 'Prix démo modifiable' : 'Editable demo price'}
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        addToCart(product);
+                        setCartOpen(true);
+                      }}
+                      aria-label={`${t.addToCart} : ${product.title}`}
+                      className="inline-flex items-center justify-center h-9 px-3 text-xs font-medium text-white bg-[#0B132B] hover:bg-[#2563EB] rounded-lg transition-colors cursor-pointer shrink-0"
+                    >
+                      <ShoppingBag className="w-3.5 h-3.5 mr-1.5" />
+                      {lang === 'fr' ? 'Ajouter' : 'Add'}
+                    </button>
+                  </div>
+                </motion.article>
+              );
+            })}
           </div>
         </div>
       </section>
@@ -604,16 +652,19 @@ export function HomePage() {
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-center">
           <div className="lg:col-span-4 h-full">
             <MediaFrame
-              src={BRAND_MEDIA.founderPortrait || BRAND_MEDIA.mentoringWorkshop}
+              src={BRAND_MEDIA.founderPortrait || SECTION_IMAGES.teamMentoring.src}
               alt={
                 BRAND_MEDIA.founderPortrait
                   ? lang === 'fr'
                     ? 'Portrait officiel du fondateur de LUDO_CONSULTING-TECHNOVA'
                     : 'Official portrait of the founder of LUDO_CONSULTING-TECHNOVA'
                   : lang === 'fr'
-                    ? 'Équipe et mentorat technique LUDO_CONSULTING-TECHNOVA à Libreville'
-                    : 'LUDO_CONSULTING-TECHNOVA technical mentoring team in Libreville'
+                    ? SECTION_IMAGES.teamMentoring.altFr
+                    : SECTION_IMAGES.teamMentoring.altEn
               }
+              width={SECTION_IMAGES.teamMentoring.width}
+              height={SECTION_IMAGES.teamMentoring.height}
+              hoverZoom
               aspectClass="aspect-[4/3] lg:aspect-[3/4] lg:h-full"
               imgClassName={BRAND_MEDIA.founderPortrait ? 'object-top' : 'object-[center_20%]'}
             />

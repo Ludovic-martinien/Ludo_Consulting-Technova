@@ -698,8 +698,11 @@ export function AdminDashboardPage() {
       <div className="min-h-screen v7-hero-banner flex items-center justify-center p-6">
         <div className="max-w-md w-full v7-glass-card rounded-3xl p-8 text-center space-y-5 shadow-2xl">
           <img
-            src="/assets/ludo-emblem-light.png"
+            src="/images/branding/ludo-emblem-light.webp"
             alt="LUDO_CONSULTING"
+            width={257}
+            height={200}
+            decoding="async"
             className="h-12 w-auto mx-auto object-contain"
           />
           <div className="space-y-2">
@@ -1106,8 +1109,11 @@ export function AdminDashboardPage() {
           aria-label="Accueil tableau de bord Ludo_Consulting-Academy"
         >
           <img
-            src="/assets/ludo-emblem-dark.png"
+            src="/images/branding/ludo-emblem-dark.webp"
             alt="Logo Ludo_Consulting-Academy"
+            width={257}
+            height={200}
+            decoding="async"
             className={`${
               collapsed ? 'h-9' : 'h-10'
             } w-auto shrink-0 object-contain drop-shadow-[0_4px_14px_rgba(37,99,235,0.45)] transition-transform duration-200 group-hover:scale-105`}

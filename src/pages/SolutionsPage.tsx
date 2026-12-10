@@ -1,19 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDownRight, Check, CheckCircle2 } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useApp } from '../context/AppContext';
 import { MediaFrame } from '../components/MediaFrame';
+import { pickAssetAlt, resolveServiceImage, SECTION_IMAGES } from '../config/imageAssets';
 import {
   CatalogErrorBanner,
   classifyCatalogNetworkError,
   classifyCatalogResponseError,
 } from '../components/CatalogErrorBanner';
-import { BRAND_MEDIA } from '../lib/brandMedia';
 import { resolveApiUrl } from '../lib/apiUrl';
 import { pickLang, SERVICE_CATEGORIES } from '../lib/i18n';
 import type { ServiceItem } from '../types/platform';
 
 export function SolutionsPage() {
   const { lang, t, profile, apiFetch, showToast } = useApp();
+  const prefersReducedMotion = useReducedMotion();
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [retrying, setRetrying] = useState(false);
@@ -148,7 +150,7 @@ export function SolutionsPage() {
     (s.portfolioExamples || []).map((ex) => ({
       ...ex,
       category: s.category,
-      imageUrl: s.imageUrl,
+      imageUrl: resolveServiceImage(s).src,
     }))
   );
 
@@ -184,8 +186,12 @@ export function SolutionsPage() {
           </div>
           <div className="lg:col-span-5">
             <MediaFrame
-              src={BRAND_MEDIA.techEngineers}
-              alt="Ingénieurs logiciels et consultants IA gabonais collaborant dans un bureau moderne à Libreville"
+              src={SECTION_IMAGES.teamEngineers.src}
+              alt={lang === 'fr' ? SECTION_IMAGES.teamEngineers.altFr : SECTION_IMAGES.teamEngineers.altEn}
+              width={SECTION_IMAGES.teamEngineers.width}
+              height={SECTION_IMAGES.teamEngineers.height}
+              priority
+              hoverZoom
               aspectClass="aspect-[16/10]"
               className="rounded-xl border border-white/10"
               imgClassName="object-[center_18%]"
@@ -279,41 +285,59 @@ export function SolutionsPage() {
                       </div>
                     </div>
 
-                    {open && (
-                      <div className="px-6 sm:px-8 pb-7 pt-5 border-t border-slate-100 bg-[#F8FAFC] grid grid-cols-1 lg:grid-cols-12 gap-8">
-                        <div className="lg:col-span-7 space-y-4">
-                          <h4 className="text-sm font-semibold text-[#0B132B]">
-                            {lang === 'fr' ? 'Description détaillée' : 'Detailed scope'}
-                          </h4>
-                          <p className="text-sm text-slate-700 leading-relaxed">
-                            {pickLang(lang, srv.description, srv.descriptionEn)}
-                          </p>
-                          {srv.benefits.length > 0 && (
-                            <div className="pt-2 space-y-2">
+                    <AnimatePresence initial={false}>
+                      {open && (
+                        <motion.div
+                          initial={prefersReducedMotion ? false : { opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: 'auto' }}
+                          exit={prefersReducedMotion ? undefined : { opacity: 0, height: 0 }}
+                          transition={{ duration: 0.25, ease: 'easeOut' }}
+                          className="overflow-hidden border-t border-slate-100 bg-[#F8FAFC]"
+                        >
+                          <div className="px-6 sm:px-8 pb-7 pt-5 grid grid-cols-1 lg:grid-cols-12 gap-8">
+                            <div className="lg:col-span-7 space-y-4">
                               <h4 className="text-sm font-semibold text-[#0B132B]">
-                                {lang === 'fr' ? 'Avantages pour le client' : 'Client benefits'}
+                                {lang === 'fr' ? 'Description détaillée' : 'Detailed scope'}
                               </h4>
-                              <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-sm text-slate-700">
-                                {srv.benefits.map((b, bIdx) => (
-                                  <li key={bIdx} className="flex items-start gap-2">
-                                    <Check className="w-4 h-4 text-[#2563EB] mt-0.5 shrink-0" />
-                                    <span>{b}</span>
-                                  </li>
-                                ))}
-                              </ul>
+                              <p className="text-sm text-slate-700 leading-relaxed">
+                                {pickLang(lang, srv.description, srv.descriptionEn)}
+                              </p>
+                              {srv.benefits.length > 0 && (
+                                <div className="pt-2 space-y-2">
+                                  <h4 className="text-sm font-semibold text-[#0B132B]">
+                                    {lang === 'fr' ? 'Avantages pour le client' : 'Client benefits'}
+                                  </h4>
+                                  <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-sm text-slate-700">
+                                    {srv.benefits.map((b, bIdx) => (
+                                      <li key={bIdx} className="flex items-start gap-2">
+                                        <Check className="w-4 h-4 text-[#2563EB] mt-0.5 shrink-0" />
+                                        <span>{b}</span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
                             </div>
-                          )}
-                        </div>
-                        <div className="lg:col-span-5">
-                          <MediaFrame
-                            src={srv.imageUrl}
-                            alt={srv.title}
-                            aspectClass="aspect-[16/10]"
-                            className="rounded-lg border border-slate-200"
-                          />
-                        </div>
-                      </div>
-                    )}
+                            <div className="lg:col-span-5">
+                              {(() => {
+                                const srvImg = resolveServiceImage(srv);
+                                return (
+                                  <MediaFrame
+                                    src={srvImg.src}
+                                    alt={pickAssetAlt(srvImg, lang, pickLang(lang, srv.title, srv.titleEn))}
+                                    width={srvImg.width}
+                                    height={srvImg.height}
+                                    hoverZoom
+                                    aspectClass="aspect-[16/10]"
+                                    className="rounded-lg border border-slate-200"
+                                  />
+                                );
+                              })()}
+                            </div>
+                          </div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
                   </article>
                 );
               })}

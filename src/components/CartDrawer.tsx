@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { ArrowRight, Landmark, Minus, Package, Plus, ShieldCheck, Smartphone, Trash2, X } from 'lucide-react';
+import { resolveProductImage } from '../config/imageAssets';
 import { useApp } from '../context/AppContext';
-import { formatXaf, sanitizeHref } from '../lib/format';
+import { formatXaf } from '../lib/format';
 import { pickLang } from '../lib/i18n';
 
 export function CartDrawer() {
@@ -88,12 +89,17 @@ export function CartDrawer() {
                     className="py-4 first:pt-0 flex items-start justify-between gap-3.5"
                   >
                     {(() => {
-                      const thumbSrc = sanitizeHref(item.product.imageUrl);
+                      const thumbMeta = resolveProductImage(item.product);
+                      const thumbSrc = thumbMeta.src;
                       const isBroken = !thumbSrc || failedThumbIds[item.product.id] === thumbSrc;
                       return !isBroken ? (
                         <img
                           src={thumbSrc}
                           alt={pickLang(lang, item.product.title, item.product.titleEn)}
+                          width={56}
+                          height={56}
+                          loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           onError={() =>
                             setFailedThumbIds((prev) => ({ ...prev, [item.product.id]: thumbSrc }))

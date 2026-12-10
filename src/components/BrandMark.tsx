@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { SECTION_IMAGES } from '../config/imageAssets';
 import { sanitizeHref } from '../lib/format';
 
 interface BrandMarkProps {
@@ -10,8 +11,8 @@ interface BrandMarkProps {
 }
 
 /**
- * Official LUDO_CONSULTING logo mark extracted from the project's brand asset,
- * with live override support when a custom logoUrl is set in Admin Settings.
+ * Official LUDO_CONSULTING logo mark served locally from public/images/branding/
+ * for zero backend dependency, with optional override support if configured.
  */
 export function BrandMark({
   logoUrl,
@@ -20,15 +21,25 @@ export function BrandMark({
   size = 'md',
   showTechova = false,
 }: BrandMarkProps) {
-  const [imgError, setImgError] = useState(false);
+  const [fallbackStep, setFallbackStep] = useState<0 | 1 | 2>(0);
   const customLogo = sanitizeHref(logoUrl);
-  const defaultLogo = inverted ? '/assets/ludo-emblem-dark.png' : '/assets/ludo-emblem-light.png';
+  const localWebp = inverted ? SECTION_IMAGES.brandingDark.src : SECTION_IMAGES.brandingLight.src;
+  const localPng = inverted
+    ? '/images/branding/ludo-emblem-dark.png'
+    : '/images/branding/ludo-emblem-light.png';
 
   useEffect(() => {
-    setImgError(false);
-  }, [customLogo]);
+    setFallbackStep(0);
+  }, [customLogo, inverted]);
 
-  const activeSrc = customLogo && !imgError ? customLogo : defaultLogo;
+  const activeSrc =
+    fallbackStep === 0
+      ? customLogo || localWebp
+      : fallbackStep === 1
+        ? customLogo
+          ? localWebp
+          : localPng
+        : localPng;
 
   const imgHeightClass =
     size === 'lg'
@@ -59,9 +70,12 @@ export function BrandMark({
       <img
         src={activeSrc}
         alt="Logo officiel LUDO_CONSULTING-TECHNOVA"
+        width={257}
+        height={200}
+        decoding="async"
         referrerPolicy="no-referrer"
         onError={() => {
-          if (customLogo && !imgError) setImgError(true);
+          setFallbackStep((prev) => (prev < 2 ? ((prev + 1) as 1 | 2) : prev));
         }}
         className={`${imgHeightClass} w-auto max-w-[120px] object-contain transition-transform duration-200 group-hover:scale-[1.03]`}
       />

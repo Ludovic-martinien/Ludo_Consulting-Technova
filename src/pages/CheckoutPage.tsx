@@ -18,7 +18,8 @@ import {
   PaymentMethodSelector,
   PaymentMethodWorkspace,
 } from '../components/checkout/PaymentMethodPanels';
-import { formatXaf, paymentMethodLabel, sanitizeHref } from '../lib/format';
+import { resolveProductImage } from '../config/imageAssets';
+import { formatXaf, paymentMethodLabel } from '../lib/format';
 import { pickLang } from '../lib/i18n';
 import type {
   CheckoutConfigResponse,
@@ -303,12 +304,17 @@ export function CheckoutPage() {
                     >
                       <div className="flex items-start gap-4 min-w-0 flex-1">
                         {(() => {
-                          const thumbSrc = sanitizeHref(item.product.imageUrl);
+                          const thumbMeta = resolveProductImage(item.product);
+                          const thumbSrc = thumbMeta.src;
                           const isBroken = !thumbSrc || failedThumbIds[item.product.id] === thumbSrc;
                           return !isBroken ? (
                             <img
                               src={thumbSrc}
                               alt={pickLang(lang, item.product.title, item.product.titleEn)}
+                              width={64}
+                              height={64}
+                              loading="lazy"
+                              decoding="async"
                               referrerPolicy="no-referrer"
                               onError={() =>
                                 setFailedThumbIds((prev) => ({ ...prev, [item.product.id]: thumbSrc }))

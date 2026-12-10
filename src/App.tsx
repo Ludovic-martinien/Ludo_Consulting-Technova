@@ -1,5 +1,6 @@
 import React from 'react';
 import { X } from 'lucide-react';
+import { MotionConfig } from 'motion/react';
 import { AppProvider, useApp } from './context/AppContext';
 import { PwaProvider } from './context/PwaContext';
 import { Header } from './components/Header';
@@ -192,11 +193,13 @@ function RouterShell() {
 export default function App() {
   return (
     <AppErrorBoundary>
-      <AppProvider>
-        <PwaProvider>
-          <RouterShell />
-        </PwaProvider>
-      </AppProvider>
+      <MotionConfig reducedMotion="user">
+        <AppProvider>
+          <PwaProvider>
+            <RouterShell />
+          </PwaProvider>
+        </AppProvider>
+      </MotionConfig>
     </AppErrorBoundary>
   );
 }

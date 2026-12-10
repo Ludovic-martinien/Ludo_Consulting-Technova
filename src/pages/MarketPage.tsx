@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Lock, Search, ShoppingBag } from 'lucide-react';
+import { motion, useReducedMotion } from 'motion/react';
 import { useApp } from '../context/AppContext';
 import { MediaFrame } from '../components/MediaFrame';
+import { pickAssetAlt, resolveProductImage } from '../config/imageAssets';
 import {
   CatalogErrorBanner,
   classifyCatalogNetworkError,
@@ -14,6 +16,7 @@ import type { Product } from '../types/platform';
 
 export function MarketPage() {
   const { navigate, lang, t, addToCart, setCartOpen, cartCount } = useApp();
+  const prefersReducedMotion = useReducedMotion();
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [retrying, setRetrying] = useState(false);
@@ -219,27 +222,36 @@ export function MarketPage() {
           )
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-            {filtered.map((product) => (
-              <article
-                key={product.id}
-                className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col justify-between"
-              >
-                <div>
-                  <a
-                    href={`/market/${product.slug}`}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      navigate(`/market/${product.slug}`);
-                    }}
-                    className="block"
-                  >
-                    <MediaFrame
-                      src={product.imageUrl}
-                      alt={product.title}
-                      aspectClass="aspect-[4/3]"
-                      imgClassName="hover:scale-[1.02] transition-transform duration-200"
-                    />
-                  </a>
+            {filtered.map((product, idx) => {
+              const productImg = resolveProductImage(product);
+              return (
+                <motion.article
+                  key={product.id}
+                  initial={prefersReducedMotion ? false : { opacity: 0, y: 14 }}
+                  whileInView={{ opacity: 1, y: 0 }}
+                  viewport={{ once: true, amount: 0.1 }}
+                  transition={{ duration: 0.3, delay: Math.min(idx, 5) * 0.05, ease: 'easeOut' }}
+                  className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col justify-between transition-shadow duration-200 hover:shadow-md"
+                >
+                  <div>
+                    <a
+                      href={`/market/${product.slug}`}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        navigate(`/market/${product.slug}`);
+                      }}
+                      className="block"
+                    >
+                      <MediaFrame
+                        src={productImg.src}
+                        alt={pickAssetAlt(productImg, lang, pickLang(lang, product.title, product.titleEn))}
+                        width={productImg.width}
+                        height={productImg.height}
+                        priority={idx < 2}
+                        hoverZoom
+                        aspectClass="aspect-[4/3]"
+                      />
+                    </a>
                   <div className="p-6 space-y-2.5">
                     <p className="text-xs text-slate-500 truncate">
                       {product.category} · {product.fileFormat}
@@ -291,8 +303,9 @@ export function MarketPage() {
                     </button>
                   </div>
                 </div>
-              </article>
-            ))}
+                </motion.article>
+              );
+            })}
           </div>
         )}
       </div>

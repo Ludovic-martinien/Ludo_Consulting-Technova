@@ -194,6 +194,8 @@ export default defineConfig(({ command }) => {
             '**/*.{js,css,html,ico,svg,woff,woff2}',
             'apple-touch-icon.png',
             'assets/ludo-emblem-*.png',
+            'images/branding/*.webp',
+            'images/general/fallback-media.svg',
           ],
           globIgnores: ['**/splash/**', '**/assets/aistudio/**', 'version.json'],
           navigateFallback: '/index.html',
@@ -300,12 +302,12 @@ export default defineConfig(({ command }) => {
                 request.method === 'GET' &&
                 url.origin === self.location.origin &&
                 !url.pathname.startsWith('/api/') &&
-                /\.(?:png|jpg|jpeg|webp|gif|svg|ico)$/i.test(url.pathname),
+                /\.(?:png|jpg|jpeg|webp|avif|gif|svg|ico)$/i.test(url.pathname),
               handler: 'StaleWhileRevalidate',
               options: {
                 cacheName: 'ludo-public-images-v1',
                 expiration: {
-                  maxEntries: 60,
+                  maxEntries: 120,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
                 },
                 cacheableResponse: {

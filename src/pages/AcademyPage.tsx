@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Calendar, Users } from 'lucide-react';
+import { motion, useReducedMotion } from 'motion/react';
 import { useApp } from '../context/AppContext';
 import { MediaFrame } from '../components/MediaFrame';
+import { pickAssetAlt, resolveCourseImage } from '../config/imageAssets';
 import {
   CatalogErrorBanner,
   classifyCatalogNetworkError,
@@ -14,6 +16,7 @@ import type { Course } from '../types/platform';
 
 export function AcademyPage() {
   const { navigate, lang, t } = useApp();
+  const prefersReducedMotion = useReducedMotion();
   const [courses, setCourses] = useState<Course[]>([]);
   const [loading, setLoading] = useState(true);
   const [retrying, setRetrying] = useState(false);
@@ -178,13 +181,18 @@ export function AcademyPage() {
           )
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {filtered.map((course) => {
+            {filtered.map((course, idx) => {
               const isFlagship = course.featured;
               const nextSession = course.sessions?.[0];
+              const coverMeta = resolveCourseImage(course);
               return (
-                <article
+                <motion.article
                   key={course.id}
-                  className={`bg-white border rounded-xl overflow-hidden flex flex-col justify-between ${
+                  initial={prefersReducedMotion ? false : { opacity: 0, y: 14 }}
+                  whileInView={{ opacity: 1, y: 0 }}
+                  viewport={{ once: true, amount: 0.1 }}
+                  transition={{ duration: 0.32, delay: Math.min(idx, 5) * 0.05, ease: 'easeOut' }}
+                  className={`bg-white border rounded-xl overflow-hidden flex flex-col justify-between transition-shadow duration-200 hover:shadow-md ${
                     isFlagship ? 'md:col-span-2 lg:col-span-2 border-[#0B132B]/25' : 'border-slate-200'
                   }`}
                 >
@@ -199,8 +207,12 @@ export function AcademyPage() {
                         className="block h-full"
                       >
                         <MediaFrame
-                          src={course.coverImage}
-                          alt={course.title}
+                          src={coverMeta.src}
+                          alt={pickAssetAlt(coverMeta, lang, pickLang(lang, course.title, course.titleEn))}
+                          width={coverMeta.width}
+                          height={coverMeta.height}
+                          priority={idx === 0}
+                          hoverZoom
                           aspectClass={isFlagship ? 'aspect-[4/3] md:aspect-auto md:h-full' : 'aspect-[4/3]'}
                         />
                       </a>
@@ -263,7 +275,7 @@ export function AcademyPage() {
                       </div>
                     </div>
                   </div>
-                </article>
+                </motion.article>
               );
             })}
           </div>

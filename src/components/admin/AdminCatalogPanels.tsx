@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
-import { BRAND_MEDIA } from '../../lib/brandMedia';
+import { resolveCourseImage, resolveProductImage } from '../../config/imageAssets';
 import { formatDate, formatXaf } from '../../lib/format';
 import { PRODUCT_CATEGORIES, SERVICE_CATEGORIES } from '../../lib/i18n';
 import type { Course, Product, ServiceItem } from '../../types/platform';
@@ -61,7 +61,7 @@ export function AdminCoursesPanel({
           duration,
           price: Number.isNaN(price) ? null : price,
           status,
-          coverImage: BRAND_MEDIA.academyCohort,
+          coverImage: resolveCourseImage({ title, category }).src,
         }),
       });
       setTitle('');
@@ -601,7 +601,7 @@ export function AdminProductsPanel({
           fileFormat,
           storagePath: storagePath || storageFiles[0],
           description,
-          imageUrl: BRAND_MEDIA.shopEntrepreneurs,
+          imageUrl: resolveProductImage({ title, category }).src,
           status: 'published',
         }),
       });

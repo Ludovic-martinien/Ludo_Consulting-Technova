@@ -1,7 +1,8 @@
+import { SECTION_IMAGES } from '../config/imageAssets';
+
 /**
  * Official visual asset URLs for LUDO_CONSULTING-TECHNOVA.
- * Stored as root-relative strings (copied into dist/src/assets during Vite build)
- * so this module never triggers raw binary imports under server/tsx runtimes.
+ * Served directly from public/images/ via static CDN without backend dependencies.
  */
 export const BRAND_MEDIA = {
   /**
@@ -10,16 +11,19 @@ export const BRAND_MEDIA = {
    * so no synthetic unverified face is ever substituted.
    */
   founderPortrait: '',
-  /** LUDO ACADEMY & TECH — Lead engineer mentoring two young Gabonese developers in Libreville */
-  mentoringWorkshop: '/src/assets/images/ludo_mentoring_workshop_1796547671883.jpg',
+  /** LUDO ACADEMY & TECH — Lead engineer mentoring young Gabonese developers in Libreville */
+  mentoringWorkshop: SECTION_IMAGES.teamMentoring.src,
   /** Alias preserved for institutional mentoring slot until founder reference photo is re-attached */
-  founderMentoring: '/src/assets/images/ludo_mentoring_workshop_1796547671883.jpg',
-  /** LUDO ACADEMY — diverse young Black Gabonese cohort & female trainer in Libreville */
-  academyCohort: '/src/assets/images/ludo_academy_cohort_1796547661040.jpg',
+  founderMentoring: SECTION_IMAGES.teamMentoring.src,
+  /** LUDO ACADEMY — diverse young Black Gabonese cohort & trainer in Libreville */
+  academyCohort: SECTION_IMAGES.academyCohort.src,
   /** LUDO TECH & ESPACE ENTREPRISES — young Black Gabonese software engineers & AI consultant */
-  techEngineers: '/src/assets/images/ludo_tech_engineers_1796547664038.jpg',
+  techEngineers: SECTION_IMAGES.hero.src,
   /** LUDO LIVE CLASS — young Black Gabonese instructor hosting live videoconference class */
-  liveClassSession: '/src/assets/images/ludo_live_class_session_1796547666719.jpg',
+  liveClassSession: SECTION_IMAGES.liveClass.src,
   /** LUDO SHOP — young Black Gabonese entrepreneurs using digital spreadsheets & design kits */
-  shopEntrepreneurs: '/src/assets/images/ludo_shop_entrepreneurs_1796547670459.jpg',
+  shopEntrepreneurs: SECTION_IMAGES.shopEntrepreneurs.src,
+  /** Branding emblems served directly from public/images/branding/ */
+  emblemDark: SECTION_IMAGES.brandingDark.src,
+  emblemLight: SECTION_IMAGES.brandingLight.src,
 } as const;

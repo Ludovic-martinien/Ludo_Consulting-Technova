@@ -17,9 +17,9 @@ import {
   X,
 } from 'lucide-react';
 import { MediaFrame } from '../components/MediaFrame';
+import { SECTION_IMAGES } from '../config/imageAssets';
 import { useApp } from '../context/AppContext';
 import { resolveApiUrl } from '../lib/apiUrl';
-import { BRAND_MEDIA } from '../lib/brandMedia';
 import type {
   LiveAuthorizedCourseHint,
   LiveRecordingItem,
@@ -303,8 +303,12 @@ export function LiveCoursesPage() {
               </div>
               <div className="lg:col-span-6">
                 <MediaFrame
-                  src={BRAND_MEDIA.liveClassSession}
-                  alt="Jeune formateur gabonais animant un cours en visioconférence en direct sur LUDO LIVE CLASS"
+                  src={SECTION_IMAGES.liveClass.src}
+                  alt={SECTION_IMAGES.liveClass.altFr}
+                  width={SECTION_IMAGES.liveClass.width}
+                  height={SECTION_IMAGES.liveClass.height}
+                  priority
+                  hoverZoom
                   aspectClass="aspect-[16/9]"
                   className="rounded-2xl border border-white/12"
                   imgClassName="object-[center_18%]"

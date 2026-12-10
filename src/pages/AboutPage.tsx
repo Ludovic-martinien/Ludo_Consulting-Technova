@@ -10,12 +10,15 @@ import {
   ShoppingBag,
   Sparkles,
 } from 'lucide-react';
+import { motion, useReducedMotion } from 'motion/react';
 import { MediaFrame } from '../components/MediaFrame';
+import { SECTION_IMAGES } from '../config/imageAssets';
 import { useApp } from '../context/AppContext';
 import { BRAND_MEDIA } from '../lib/brandMedia';
 
 export function AboutPage() {
   const { lang, navigate, settings } = useApp();
+  const prefersReducedMotion = useReducedMotion();
   const isFr = lang === 'fr';
   const phone = settings?.contactPhone || '+241 06 65 42 35';
   const email = settings?.contactEmail || 'ludo.consulting3@gmail.com';
@@ -56,9 +59,9 @@ export function AboutPage() {
       title: 'LUDO ACADEMY',
       icon: GraduationCap,
       href: '/academy',
-      image: BRAND_MEDIA.academyCohort,
-      imageAltFr: 'Session de formation numérique avec de jeunes professionnels gabonais à Libreville',
-      imageAltEn: 'Digital skills training session with young Gabonese professionals in Libreville',
+      image: SECTION_IMAGES.academyCohort,
+      imageAltFr: SECTION_IMAGES.academyCohort.altFr,
+      imageAltEn: SECTION_IMAGES.academyCohort.altEn,
       accent: 'text-[#2563EB] bg-[#2563EB]/10',
       descFr:
         'Formations professionnelles pratiques orientées terrain : Vibe Coding, intelligence artificielle appliquée, développement logiciel, bureautique avancée et compétences numériques recherchées.',
@@ -71,9 +74,9 @@ export function AboutPage() {
       title: 'LUDO TECH',
       icon: Code2,
       href: '/solutions',
-      image: BRAND_MEDIA.techEngineers,
-      imageAltFr: 'Ingénieurs logiciels et consultants IA gabonais dans un bureau moderne à Libreville',
-      imageAltEn: 'Gabonese software engineers and AI consultants inside a modern Libreville office',
+      image: SECTION_IMAGES.teamEngineers,
+      imageAltFr: SECTION_IMAGES.teamEngineers.altFr,
+      imageAltEn: SECTION_IMAGES.teamEngineers.altEn,
       accent: 'text-[#0B132B] bg-slate-100',
       descFr:
         'Conception et développement de sites web, applications mobiles, plateformes métier, automatisations IA et architectures informatiques fiables pour entreprises et institutions.',
@@ -86,9 +89,9 @@ export function AboutPage() {
       title: 'LUDO SHOP',
       icon: ShoppingBag,
       href: '/market',
-      image: BRAND_MEDIA.shopEntrepreneurs,
-      imageAltFr: 'Jeunes entrepreneurs gabonais utilisant des modèles financiers et kits numériques',
-      imageAltEn: 'Young Gabonese entrepreneurs working with financial templates and digital business kits',
+      image: SECTION_IMAGES.shopEntrepreneurs,
+      imageAltFr: SECTION_IMAGES.shopEntrepreneurs.altFr,
+      imageAltEn: SECTION_IMAGES.shopEntrepreneurs.altEn,
       accent: 'text-[#A9833C] bg-[#F7F1E3]',
       descFr:
         'Boutique de ressources numériques prêtes à l’emploi : kits de gestion PME en FCFA, guides pratiques IA, packs de prompts professionnels et modèles bureautiques sécurisés.',
@@ -154,8 +157,11 @@ export function AboutPage() {
               <div className="w-full max-w-xs bg-[#060B1A]/75 border border-white/12 rounded-2xl p-6 space-y-4">
                 <div className="flex items-center gap-3.5">
                   <img
-                    src="/assets/ludo-emblem-dark.png"
+                    src={SECTION_IMAGES.brandingDark.src}
                     alt="Emblème officiel LUDO_CONSULTING"
+                    width={SECTION_IMAGES.brandingDark.width}
+                    height={SECTION_IMAGES.brandingDark.height}
+                    decoding="async"
                     className="h-12 w-auto object-contain shrink-0"
                   />
                   <div className="h-9 w-px bg-gradient-to-b from-transparent via-[#C5A059]/70 to-transparent" />
@@ -211,8 +217,11 @@ export function AboutPage() {
                     }
                   >
                     <img
-                      src="/assets/ludo-emblem-dark.png"
+                      src={SECTION_IMAGES.brandingDark.src}
                       alt=""
+                      width={SECTION_IMAGES.brandingDark.width}
+                      height={SECTION_IMAGES.brandingDark.height}
+                      decoding="async"
                       aria-hidden="true"
                       className="h-20 w-auto object-contain mb-6"
                     />
@@ -313,12 +322,15 @@ export function AboutPage() {
         <figure className="mt-12 space-y-3">
           <div className="rounded-2xl overflow-hidden border border-slate-200 bg-white">
             <MediaFrame
-              src={BRAND_MEDIA.mentoringWorkshop}
+              src={SECTION_IMAGES.teamMentoring.src}
               alt={
                 isFr
-                  ? 'Atelier de mentorat technique avec des développeurs gabonais de LUDO_CONSULTING à Libreville'
-                  : 'Technical mentoring workshop with young Gabonese developers at LUDO_CONSULTING in Libreville'
+                  ? SECTION_IMAGES.teamMentoring.altFr
+                  : SECTION_IMAGES.teamMentoring.altEn
               }
+              width={SECTION_IMAGES.teamMentoring.width}
+              height={SECTION_IMAGES.teamMentoring.height}
+              hoverZoom
               aspectClass="aspect-[16/9]"
               imgClassName="object-[center_18%]"
             />
@@ -382,17 +394,24 @@ export function AboutPage() {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {poles.map((pole) => {
+          {poles.map((pole, idx) => {
             const Icon = pole.icon;
             return (
-              <div
+              <motion.div
                 key={pole.title}
-                className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col justify-between hover:border-[#2563EB]/40 transition-colors"
+                initial={prefersReducedMotion ? false : { opacity: 0, y: 16 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={{ once: true, amount: 0.15 }}
+                transition={{ duration: 0.35, delay: idx * 0.08, ease: 'easeOut' }}
+                className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col justify-between hover:border-[#2563EB]/40 hover:shadow-md transition-all duration-200"
               >
                 <div>
                   <MediaFrame
-                    src={pole.image}
+                    src={pole.image.src}
                     alt={isFr ? pole.imageAltFr : pole.imageAltEn}
+                    width={pole.image.width}
+                    height={pole.image.height}
+                    hoverZoom
                     aspectClass="aspect-[16/10]"
                     imgClassName="object-[center_18%]"
                   />
@@ -416,7 +435,7 @@ export function AboutPage() {
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 </div>
-              </div>
+              </motion.div>
             );
           })}
         </div>

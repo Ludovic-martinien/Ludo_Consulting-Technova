@@ -42,7 +42,7 @@ import type {
   LiveCourseLearnerItem,
   LiveCourseRosterResponse,
   LiveLearnerProfileDetail,
-  LiveManageCourseOption,
+  LiveManageCourseOption, 
 } from '../../lib/liveClass/types';
 
 export interface LiveCourseLauncherProps {
